@@ -354,12 +354,11 @@ ada_really_inline uint64_t neon_uppercase(uint8x16_t w) noexcept {
 // One 16-byte window covers typical userinfo (SetHref's "user:pass@").
 // Longer userinfo still misses inside the never_inline fast path. No
 // '@' is a single load + compare so the parse hot path stays cheap.
+// Fewer than 16 bytes always returns false: scan_plain_host rejects '@'
+// on its own, and a byte loop here would walk a short host twice.
 ada_really_inline bool authority_has_at(const uint8_t* p, size_t host_start,
                                         size_t n) noexcept {
   const size_t rem = n - host_start;
-  if (rem == 0) {
-    return false;
-  }
 #if ADA_NEON
   if (rem >= 16) {
     const uint8x16_t w = vld1q_u8(p + host_start);
@@ -387,17 +386,10 @@ ada_really_inline bool authority_has_at(const uint8_t* p, size_t host_start,
         _mm_movemask_epi8(_mm_cmpeq_epi8(w, _mm_set1_epi8('#'))));
     return delim == 0 || std::countr_zero(at) < std::countr_zero(delim);
   }
+#else
+  (void)p;
+  (void)rem;
 #endif
-  const size_t lim = host_start + rem;
-  for (size_t i = host_start; i < lim; ++i) {
-    const uint8_t c = p[i];
-    if (c == '@') {
-      return true;
-    }
-    if (c == '/' || c == '?' || c == '#') {
-      return false;
-    }
-  }
   return false;
 }
 
