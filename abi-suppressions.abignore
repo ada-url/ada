@@ -21,6 +21,12 @@
 [suppress_function]
   name = ada::idna::deflate::BitReader::get
 
+# Private IDNA lookup-table pointers, defined as namespace-scope inline
+# variables in the vendored src/ada_idna.cpp. No public header declares them;
+# they are added or removed whenever ada-url/idna changes its table layout.
+[suppress_variable]
+  name_regexp = ^ada::idna::
+
 # Private inline url::set_scheme(std::string&&). The out-of-line copy is
 # emitted or omitted when the ada.cpp TU changes size. Not a public setter.
 [suppress_function]
