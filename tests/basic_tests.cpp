@@ -2239,6 +2239,51 @@ TYPED_TEST(basic_tests, simple_absolute_fast_path_edges) {
   SUCCEED();
 }
 
+// Authorities shorter than one 16-byte window reach the fast path without an
+// '@' pre-scan, so userinfo must still come out of the full parser.
+TYPED_TEST(basic_tests, short_authority_at_sign) {
+  struct expected {
+    std::string_view input;
+    std::string_view href;
+    std::string_view username;
+    std::string_view password;
+    std::string_view host;
+  };
+  constexpr expected cases[] = {
+      {"http://a@b", "http://a@b/", "a", "", "b"},
+      {"http://u:p@h", "http://u:p@h/", "u", "p", "h"},
+      {"http://@a", "http://a/", "", "", "a"},
+      {"http://:@a", "http://a/", "", "", "a"},
+      {"http://a:@b", "http://a@b/", "a", "", "b"},
+      {"http://a:80@b", "http://a:80@b/", "a", "80", "b"},
+      {"http://u@h:8080/", "http://u@h:8080/", "u", "", "h:8080"},
+      {"http://a@b@c", "http://a%40b@c/", "a%40b", "", "c"},
+      {"http://[::1]@a", "http://%5B:%3A1%5D@a/", "%5B", "%3A1%5D", "a"},
+      {"http://a@[::1]", "http://a@[::1]/", "a", "", "[::1]"},
+      {"ws://u@x.y", "ws://u@x.y/", "u", "", "x.y"},
+      {"https://u:pw@ex.org/", "https://u:pw@ex.org/", "u", "pw", "ex.org"},
+      {"https://a@b?@#@", "https://a@b/?@#@", "a", "", "b"},
+      {"http://a?@", "http://a/?@", "", "", "a"},
+      {"http://a#@", "http://a/#@", "", "", "a"},
+      {"http://a/@", "http://a/@", "", "", "a"},
+      {"http://a\\@b", "http://a/@b", "", "", "a"},
+  };
+  for (const auto& c : cases) {
+    auto url = ada::parse<TypeParam>(c.input);
+    ASSERT_TRUE(url) << c.input;
+    ASSERT_EQ(url->get_href(), c.href) << c.input;
+    ASSERT_EQ(url->get_username(), c.username) << c.input;
+    ASSERT_EQ(url->get_password(), c.password) << c.input;
+    ASSERT_EQ(url->get_host(), c.host) << c.input;
+    assert_can_parse_consistent(std::string(c.input));
+  }
+  for (std::string_view input :
+       {"http://a%40b", "http://@", "http://a@", "http://a@b:65536"}) {
+    ASSERT_FALSE(ada::parse<TypeParam>(input)) << input;
+    assert_can_parse_consistent(std::string(input));
+  }
+}
+
 TEST(basic_tests, try_parse_simple_absolute_ada_url) {
   {
     ada::url u;
@@ -2280,6 +2325,17 @@ TEST(basic_tests, try_parse_simple_absolute_ada_url) {
         std::string_view("http://user@example.com/x"), u));
     ASSERT_FALSE(ada::parser::try_parse_simple_absolute(
         std::string_view("http:////example.com/x"), u));
+  }
+  // The fast path must reject userinfo itself: parse_url_impl only pre-scans
+  // authorities of at least 16 bytes for '@'.
+  for (std::string_view input :
+       {"http://a@b", "http://@a", "http://a:@b", "http://u:p@h/",
+        "http://a:1@b", "https://a.b:@c", "ws://u@x.y", "ftp://a@b",
+        "http://abcdefghijklmn@b", "https://abcdefghijklmnop:q@example.com/"}) {
+    ada::url u;
+    ASSERT_FALSE(ada::parser::try_parse_simple_absolute(input, u)) << input;
+    ada::url_aggregator agg;
+    ASSERT_FALSE(ada::parser::try_parse_simple_absolute(input, agg)) << input;
   }
   {
     ada::url u;
