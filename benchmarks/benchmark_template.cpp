@@ -362,7 +362,7 @@ BENCHMARK(BasicBench_CURL);
 #endif
 
 #if ADA_BOOST_ENABLED
-#include <boost/url/src.hpp>
+#include <boost/url.hpp>
 using namespace boost::urls;
 
 size_t count_boosturl_invalid() {

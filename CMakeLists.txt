@@ -47,7 +47,7 @@ if(ADA_TESTING OR ADA_BENCHMARKS OR ADA_TOOLS OR ADA_USE_SIMDUTF)
   endif()
   # We use simdjson in both the benchmarks and tests
   if(ADA_TESTING OR ADA_BENCHMARKS)
-    CPMAddPackage("gh:simdjson/simdjson@3.10.1")
+    CPMAddPackage("gh:simdjson/simdjson@5.3.0")
   endif()
   # We use Google Benchmark, but it does not build under several 32-bit systems.
   if(ADA_BENCHMARKS AND (CMAKE_SIZEOF_VOID_P EQUAL 8))
@@ -56,7 +56,7 @@ if(ADA_TESTING OR ADA_BENCHMARKS OR ADA_TOOLS OR ADA_USE_SIMDUTF)
       CPMAddPackage(
         NAME benchmark
         GITHUB_REPOSITORY CodSpeedHQ/codspeed-cpp
-        VERSION 2.0.0
+        VERSION 3.0.1
         SOURCE_SUBDIR google_benchmark
         OPTIONS "BENCHMARK_ENABLE_TESTING OFF"
                 "BENCHMARK_ENABLE_INSTALL OFF"
@@ -67,7 +67,7 @@ if(ADA_TESTING OR ADA_BENCHMARKS OR ADA_TOOLS OR ADA_USE_SIMDUTF)
       CPMAddPackage(
         NAME benchmark
         GITHUB_REPOSITORY google/benchmark
-        VERSION 1.9.0
+        VERSION 1.10.0
         OPTIONS "BENCHMARK_ENABLE_TESTING OFF"
                 "BENCHMARK_ENABLE_INSTALL OFF"
                 "BENCHMARK_ENABLE_WERROR OFF"
