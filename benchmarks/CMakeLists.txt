@@ -2,7 +2,7 @@
 CPMAddPackage(
   NAME counters
   GITHUB_REPOSITORY lemire/counters
-  GIT_TAG v3.0.0
+  GIT_TAG v4.1.0
 )
 
 # bench_protocol
@@ -37,7 +37,7 @@ target_include_directories(bench PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}
 target_include_directories(bench PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/benchmarks>")
 
 # Benchdata
-CPMAddPackage("gh:ada-url/url-dataset#9749b92c13e970e70409948fa862461191504ccc")
+CPMAddPackage("gh:ada-url/url-dataset#ef7065196980ab7956bacc60b4bda663939f659c")
 add_executable(benchdata bench.cpp)
 target_link_libraries(benchdata PRIVATE ada counters::counters)
 target_include_directories(benchdata PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>")
@@ -139,80 +139,37 @@ endforeach()
 
 option(ADA_COMPETITION "Whether to install various competitors." OFF)
 
-# We only build url_whatwg if ICU is found, so we need to make
-# finding ICU easy.
+# Upa URL, formerly rmisev/url_whatwg.
+CPMAddPackage(
+  NAME url_whatwg
+  GITHUB_REPOSITORY upa-url/upa
+  GIT_TAG v2.6.0
+  DOWNLOAD_ONLY ON
+)
+add_library(url_whatwg_lib STATIC
+  "${url_whatwg_SOURCE_DIR}/src/idna.cpp"
+  "${url_whatwg_SOURCE_DIR}/src/url.cpp"
+  "${url_whatwg_SOURCE_DIR}/src/url_ip.cpp"
+  "${url_whatwg_SOURCE_DIR}/src/url_search_params.cpp"
+  "${url_whatwg_SOURCE_DIR}/src/url_utf.cpp")
+target_include_directories(url_whatwg_lib PUBLIC "${url_whatwg_SOURCE_DIR}/include")
 
-if (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
-  message(STATUS "Apple system detected.")
-  # People who run macOS often use brew.
-  if(EXISTS /opt/homebrew/opt/icu4c)
-    message(STATUS "icu is provided by homebrew at /opt/homebrew/opt/icu4c.")
-    ## This is a bit awkward, but it is a lot better than asking the
-    ## user to figure that out.
-    list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew/opt/icu4c/include")
-    list(APPEND CMAKE_LIBRARY_PATH "/opt/homebrew/opt/icu4c/lib")
-  elseif(EXISTS /usr/local/opt/icu4c)
-    message(STATUS "icu is provided by homebrew at /usr/local/opt/icu4c.")
-    list(APPEND CMAKE_PREFIX_PATH "/usr/local/opt/icu4c/include")
-    list(APPEND CMAKE_LIBRARY_PATH "/usr/local/opt/icu4c/lib")
-  endif()
-endif()
+target_link_libraries(bench PRIVATE url_whatwg_lib)
+target_link_libraries(benchdata PRIVATE url_whatwg_lib)
+target_link_libraries(bbc_bench PRIVATE url_whatwg_lib)
+target_link_libraries(wpt_bench PRIVATE url_whatwg_lib)
 
-find_package(ICU COMPONENTS uc i18n)
-### If the user does not have ICU, let us help them with instructions:
-if(NOT ICU_FOUND)
-  if (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
-      if(EXISTS /opt/homebrew)
-        message(STATUS "Under macOS, you may install ICU with brew, using 'brew install icu4c'.")
-      else()
-        message(STATUS "Under macOS, you should install brew (see https://brew.sh) and then icu4c ('brew install icu4c').")
-      endif()
-  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-      message(STATUS "Under Linux, you may be able to install ICU with a command such as 'apt-get install libicu-dev'." )
-  endif()
-endif(NOT ICU_FOUND)
-
-if(ICU_FOUND)
-    CPMAddPackage(
-      NAME url_whatwg
-      GITHUB_REPOSITORY rmisev/url_whatwg
-      GIT_TAG 72bcabf
-      OPTIONS  "URL_BUILD_TESTS OFF" "URL_USE_LIBS OFF"
-    )
-    add_library(url_whatwg_lib STATIC "${url_whatwg_SOURCE_DIR}/src/url.cpp"
-      "${url_whatwg_SOURCE_DIR}/src/url_idna.cpp"
-      "${url_whatwg_SOURCE_DIR}/src/url_ip.cpp"
-      "${url_whatwg_SOURCE_DIR}/src/url_percent_encode.cpp"
-      "${url_whatwg_SOURCE_DIR}/src/url_search_params.cpp"
-      "${url_whatwg_SOURCE_DIR}/src/url_utf.cpp"
-      "${url_whatwg_SOURCE_DIR}/src/url.cpp")
-    target_include_directories(url_whatwg_lib PUBLIC "${url_whatwg_SOURCE_DIR}/include")
-    target_link_libraries(url_whatwg_lib PRIVATE ICU::uc ICU::i18n)
-
-
-    target_link_libraries(bench PRIVATE url_whatwg_lib)
-    target_link_libraries(benchdata PRIVATE url_whatwg_lib)
-    target_link_libraries(bbc_bench PRIVATE url_whatwg_lib)
-    target_link_libraries(wpt_bench PRIVATE url_whatwg_lib)
-
-    target_include_directories(bench PUBLIC "${url_whatwg_SOURCE_DIR}")
-    target_include_directories(benchdata PUBLIC "${url_whatwg_SOURCE_DIR}")
-    target_include_directories(bbc_bench PUBLIC "${url_whatwg_SOURCE_DIR}")
-    target_include_directories(wpt_bench PUBLIC "${url_whatwg_SOURCE_DIR}")
-
-    target_compile_definitions(bench PRIVATE ADA_url_whatwg_ENABLED=1)
-    target_compile_definitions(benchdata PRIVATE ADA_url_whatwg_ENABLED=1)
-    target_compile_definitions(bbc_bench PRIVATE ADA_url_whatwg_ENABLED=1)
-    target_compile_definitions(wpt_bench PRIVATE ADA_url_whatwg_ENABLED=1)
-
-endif(ICU_FOUND)
+target_compile_definitions(bench PRIVATE ADA_url_whatwg_ENABLED=1)
+target_compile_definitions(benchdata PRIVATE ADA_url_whatwg_ENABLED=1)
+target_compile_definitions(bbc_bench PRIVATE ADA_url_whatwg_ENABLED=1)
+target_compile_definitions(wpt_bench PRIVATE ADA_url_whatwg_ENABLED=1)
 
 if(ADA_COMPETITION)
     # URI Parser
     CPMAddPackage(
       NAME uriparser
       GITHUB_REPOSITORY uriparser/uriparser
-      GIT_TAG 634b678
+      GIT_TAG uriparser-1.0.3
       OPTIONS "URIPARSER_BUILD_TESTS OFF" "URIPARSER_BUILD_DOCS OFF"
     )
     target_link_libraries(bench PRIVATE uriparser)
@@ -286,7 +243,7 @@ endif()
 # Boost
 if(ADA_BOOST_URL)
 find_package(
-    Boost 1.86
+    Boost 1.92
     COMPONENTS system
 )
 endif(ADA_BOOST_URL)
@@ -295,26 +252,31 @@ if(Boost_FOUND)
     CPMAddPackage(
       NAME boost_url
       GITHUB_REPOSITORY  boostorg/url
-      GIT_TAG boost-1.81.0
+      GIT_TAG boost-1.92.0
+      DOWNLOAD_ONLY ON
     )
-    add_library(boost_url INTERFACE)
-    target_include_directories(boost_url INTERFACE
-           "${boost_url_SOURCE_DIR}/include")
+    # Boost.URL is no longer header-only, and its own CMake project expects
+    # per-library Boost targets that installed Boost packages do not provide.
+    file(GLOB_RECURSE boost_url_sources CONFIGURE_DEPENDS
+         "${boost_url_SOURCE_DIR}/src/*.cpp")
+    add_library(boost_url STATIC ${boost_url_sources})
+    target_include_directories(boost_url PUBLIC "${boost_url_SOURCE_DIR}/include")
+    target_compile_definitions(boost_url
+      PUBLIC BOOST_URL_NO_LIB=1 BOOST_URL_STATIC_LINK=1
+      PRIVATE BOOST_URL_SOURCE)
+    target_link_libraries(boost_url PUBLIC Boost::system)
 
-    target_link_libraries(bench PRIVATE Boost::system)
     target_link_libraries(bench PRIVATE boost_url)
     target_compile_definitions(bench PRIVATE ADA_BOOST_ENABLED=1)
 
-    target_link_libraries(benchdata PRIVATE Boost::system)
     target_link_libraries(benchdata PRIVATE boost_url)
     target_compile_definitions(benchdata PRIVATE ADA_BOOST_ENABLED=1)
 
-    target_link_libraries(bbc_bench PRIVATE Boost::system)
     target_link_libraries(bbc_bench PRIVATE boost_url)
     target_compile_definitions(bbc_bench PRIVATE ADA_BOOST_ENABLED=1)
 else(Boost_FOUND)
 if(ADA_BOOST_URL)
-    message(STATUS "Boost 1.80 or better was not found, please install it for benchmarking purposes.")
+    message(STATUS "Boost 1.92 or better was not found, please install it for benchmarking purposes.")
 endif(ADA_BOOST_URL)
 endif(Boost_FOUND)
 
@@ -337,12 +299,17 @@ endif(ZURI_FOUND)
 # or disappear between reports.
 option(ADA_BENCHMARK_SERVO_URL "Benchmark servo-url when Rust is available." ON)
 
+if(ADA_BENCHMARK_SERVO_URL AND CMAKE_VERSION VERSION_LESS 3.22)
+  message(STATUS "servo-url benchmarks need CMake 3.22 or better (required by Corrosion).")
+  set(ADA_BENCHMARK_SERVO_URL OFF)
+endif()
+
 if(NOT WIN32 AND ADA_BENCHMARK_SERVO_URL)
 # We want the check whether Rust is available before trying to build a crate.
 CPMAddPackage(
   NAME corrosion
   GITHUB_REPOSITORY corrosion-rs/corrosion
-  VERSION 0.5.0
+  VERSION 0.6.1
   DOWNLOAD_ONLY ON
   OPTIONS "Rust_FIND_QUIETLY OFF"
 )
