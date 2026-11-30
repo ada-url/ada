@@ -28,14 +28,14 @@ standard libraries, follow the RFC 3986. The following table illustrates possibl
 
 On a benchmark where we need to validate and normalize [thousands URLs found
 on popular websites](https://github.com/ada-url/url-various-datasets/tree/main/top100),
-we find that ada can be several times faster than popular competitors (system: Apple MacBook 2022
-with LLVM 14).
+we find that ada can be several times faster than popular competitors (system: Intel Xeon Gold 6122
+on Linux with GCC 14.2, Rust 1.100 and curl 8.23).
 
 
 ```
-      ada ▏  188 ns/URL ███▏
-servo url ▏  664 ns/URL ███████████▎
-     CURL ▏ 1471 ns/URL █████████████████████████
+      ada ▏  156 ns/URL ███▍
+servo url ▏  927 ns/URL ████████████████████▏
+     CURL ▏ 1145 ns/URL █████████████████████████
 ```
 
 Ada has improved the performance of the popular JavaScript environment Node.js:
