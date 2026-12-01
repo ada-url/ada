@@ -43,7 +43,7 @@ jobs:
         env:
           CXX: g++-12
       - name: Run the benchmarks
-        uses: CodSpeedHQ/action@v4
+        uses: CodSpeedHQ/action@v5
         with:
           mode: simulation
           run: cmake --build build --target run_all_benchmarks
