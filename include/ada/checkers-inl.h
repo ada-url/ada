@@ -240,7 +240,10 @@ ada_really_inline uint64_t try_parse_ipv4_avx512(const char* data,
 //   weight: 10  1 10  1 10  1 10  1  100  0 100 0 100 0 100 0
 namespace ipv4_hybrid {
 
-#if defined(__znver1__) || defined(__znver2__)
+#if defined(__znver1__) || defined(__znver2__) || \
+    defined(ADA_IPV4_HYBRID_EMULATE_PEXT)
+// ADA_IPV4_HYBRID_EMULATE_PEXT forces this variant on any CPU, so that it can
+// be tested without Zen 1/2 hardware.
 // Zen 1 and Zen 2 run pext in microcode, so a mask and a multiply stand in for
 // it: the multiply's partial products move the five digit bits to bits 59-63,
 // with no two of them landing on the same bit (so no carries), and the shift

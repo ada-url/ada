@@ -112,6 +112,42 @@ jobs:
       shared: ${{ matrix.shared }}
       cmake_args: '-DADA_SANITIZE_UNDEFINED=ON -DADA_DEVELOPMENT_CHECKS=ON'
 
+  # x86-64-v3 (AVX2 + BMI2): builds and tests the AVX2 IPv4 fast path, which
+  # the baseline x86-64 jobs above never compile. The emulated-pext entry
+  # covers the variant otherwise only compiled for Zen 1/2 (-march=znver1/2).
+  x86-64-v3:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cxx: g++-12
+            cxxflags: '-march=x86-64-v3'
+            cmake_args: ''
+          - name: clang
+            cxx: clang++-14
+            cxxflags: '-march=x86-64-v3'
+            cmake_args: ''
+          - name: asan
+            cxx: g++-12
+            cxxflags: '-march=x86-64-v3'
+            cmake_args: '-DADA_SANITIZE=ON -DADA_DEVELOPMENT_CHECKS=ON'
+          - name: ubsan
+            cxx: g++-12
+            cxxflags: '-march=x86-64-v3'
+            cmake_args: '-DADA_SANITIZE_UNDEFINED=ON -DADA_DEVELOPMENT_CHECKS=ON'
+          - name: emulated-pext-asan
+            cxx: clang++-14
+            cxxflags: '-march=x86-64-v3 -DADA_IPV4_HYBRID_EMULATE_PEXT'
+            cmake_args: '-DADA_SANITIZE=ON -DADA_DEVELOPMENT_CHECKS=ON'
+    name: x86-64-v3 (${{ matrix.name }})
+    uses: ./.github/workflows/_build.yaml
+    with:
+      runner: ubuntu-22.04
+      cxx: ${{ matrix.cxx }}
+      cxxflags: ${{ matrix.cxxflags }}
+      cmake_args: ${{ matrix.cmake_args }}
+
   # s390x via QEMU
   s390x:
     name: s390x
