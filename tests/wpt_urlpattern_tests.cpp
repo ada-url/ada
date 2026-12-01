@@ -95,6 +95,22 @@ TEST(wpt_urlpattern_tests, test_std_out_of_range) {
   SUCCEED();
 }
 
+TEST(wpt_urlpattern_tests, init_search_preserves_leading_question_mark) {
+  ada::url_pattern_init init;
+  init.search = "\\?";
+  auto pattern = ada::parse_url_pattern<regex_provider>(init);
+  ASSERT_TRUE(pattern);
+  ada::url_pattern_init input;
+  input.search = "??";
+  auto result = pattern->exec(input);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(result->has_value());
+  if (result->has_value()) {
+    EXPECT_EQ(result->value().search.input, "?");
+  }
+  EXPECT_EQ(pattern->test(input), true);
+}
+
 // Test that patterns with multiple named groups correctly map values.
 // This ensures the capture group index tracking works properly when
 // there are multiple parts generating capture groups.
