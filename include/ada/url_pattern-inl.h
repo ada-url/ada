@@ -541,13 +541,7 @@ result<std::optional<url_pattern_result>> url_pattern<regex_provider>::match(
 
     // Set search to applyResult["search"].
     ADA_ASSERT_TRUE(apply_result->search.has_value());
-    if (apply_result->search->starts_with("?")) {
-      // Canonicalization may have removed tabs or newlines. Do not retain
-      // that oversized buffer in the result.
-      search = apply_result->search.value();
-    } else {
-      search = std::move(apply_result->search.value());
-    }
+    search = std::move(apply_result->search.value());
 
     // Set hash to applyResult["hash"].
     ADA_ASSERT_TRUE(apply_result->hash.has_value());

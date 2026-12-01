@@ -104,10 +104,16 @@ TEST(wpt_urlpattern_tests, init_search_preserves_leading_question_mark) {
   input.search = "??";
   auto result = pattern->exec(input);
   ASSERT_TRUE(result);
-  EXPECT_TRUE(result->has_value());
-  if (result->has_value()) {
-    EXPECT_EQ(result->value().search.input, "?");
-  }
+  ASSERT_TRUE(result->has_value());
+  EXPECT_EQ(result->value().search.input, "?");
+  EXPECT_EQ(pattern->test(input), true);
+
+  input.search.reset();
+  input.base_url = "https://example.com/path??";
+  result = pattern->exec(input);
+  ASSERT_TRUE(result);
+  ASSERT_TRUE(result->has_value());
+  EXPECT_EQ(result->value().search.input, "?");
   EXPECT_EQ(pattern->test(input), true);
 }
 
