@@ -1,8 +1,8 @@
 // Tests for ada::checkers::try_parse_ipv4_fast, which has three kernels:
-// AVX-512 (VBMI2), AVX2 + BMI2 ("hybrid", with an optional pext emulation
-// used on Zen 1/2), and scalar. Every kernel must agree with the reference
-// parser below, so these tests run unchanged on every target; CI builds them
-// with -march=x86-64-v3 so that the hybrid kernel is exercised.
+// AVX-512 (VBMI2), SSE4.1 ("hybrid": table lookup + pshufb), and scalar.
+// Every kernel must agree with the reference parser below, so these tests run
+// unchanged on every target; CI builds them with -march=x86-64-v2 and
+// -march=x86-64-v3 so that the hybrid kernel is exercised.
 #include "ada.h"
 #include "gtest/gtest.h"
 
@@ -24,12 +24,8 @@ using ada::checkers::try_parse_ipv4_fast;
 const char* kernel_name() {
 #if defined(ADA_AVX512_IPV4)
   return "avx512";
-#elif defined(ADA_HYBRID_IPV4) && defined(ADA_IPV4_HYBRID_EMULATE_PEXT)
-  return "hybrid (emulated pext)";
-#elif defined(ADA_HYBRID_IPV4) && (defined(__znver1__) || defined(__znver2__))
-  return "hybrid (emulated pext, Zen 1/2)";
 #elif defined(ADA_HYBRID_IPV4)
-  return "hybrid (pext)";
+  return "hybrid (sse4.1)";
 #else
   return "scalar";
 #endif

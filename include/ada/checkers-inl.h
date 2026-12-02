@@ -15,7 +15,7 @@
 
 #if defined(ADA_AVX512) && defined(__AVX512VBMI2__)
 #define ADA_AVX512_IPV4 1
-#elif defined(__x86_64__) && defined(__AVX2__) && defined(__BMI2__)
+#elif defined(__x86_64__) && defined(__SSE4_1__)
 #define ADA_HYBRID_IPV4 1
 #endif
 
@@ -231,8 +231,9 @@ ada_really_inline uint64_t try_parse_ipv4_avx512(const char* data,
 #endif  // ADA_AVX512_IPV4
 
 #if defined(ADA_HYBRID_IPV4)
-// pext turns where the dots are into a table index; the entry's pshufb pattern
-// lines up the digits for pmaddubsw, and its offsets range-check every lane.
+// A mask and a multiply turn where the dots are into a table index; the
+// entry's pshufb pattern lines up the digits for pmaddubsw, and its offsets
+// range-check every lane. Needs SSE4.1 (pshufb, pmaddubsw, pinsrd, ptest).
 //
 // Lanes after the shuffle (T/O/H = tens/ones/hundreds of an octet):
 //   lane:    0  1  2  3  4  5  6  7    8  9 10 11 12 13 14 15
@@ -240,18 +241,17 @@ ada_really_inline uint64_t try_parse_ipv4_avx512(const char* data,
 //   weight: 10  1 10  1 10  1 10  1  100  0 100 0 100 0 100 0
 namespace ipv4_hybrid {
 
-#if defined(__znver1__) || defined(__znver2__) || \
-    defined(ADA_IPV4_HYBRID_EMULATE_PEXT)
-// ADA_IPV4_HYBRID_EMULATE_PEXT forces this variant on any CPU, so that it can
-// be tested without Zen 1/2 hardware.
-// Zen 1 and Zen 2 run pext in microcode, so a mask and a multiply stand in for
-// it: the multiply's partial products move the five digit bits to bits 59-63,
-// with no two of them landing on the same bit (so no carries), and the shift
-// leaves them in bits 1-5, the same doubled index pext gives for ASCII. Bit 7
-// of char 0 is dropped: that char is a digit lane of every entry, so the range
-// check rejects it anyway.
+// Gathers the five digit-or-dot bits that the mask selects, like
+// pext(word, mask) from BMI2 would, but with a mask and a multiply: the
+// multiply's partial products move the five bits to bits 59-63, with no two of
+// them landing on the same bit (so no carries), and the shift leaves them in
+// bits 1-5, the same doubled index pext gives for ASCII. Bit 7 of char 0 is
+// dropped: that char is a digit lane of every entry, so the range check
+// rejects it anyway. This is a cycle or so slower than pext on CPUs where pext
+// is fast, but it needs no BMI2 and avoids pext's microcoded implementation on
+// AMD Zen 1 and Zen 2.
 template <uint64_t mask>
-constexpr size_t pext(uint64_t word) noexcept {
+constexpr size_t dot_index(uint64_t word) noexcept {
   constexpr uint64_t bits = mask & ~uint64_t(0x80);
   constexpr uint64_t magic = [] {
     uint64_t result = 0;
@@ -268,7 +268,7 @@ constexpr size_t pext(uint64_t word) noexcept {
 // Every placement of the five digit bits, with the other bits clear or set,
 // must give pext's doubled index.
 template <uint64_t mask>
-constexpr bool pext_is_exact() noexcept {
+constexpr bool dot_index_is_exact() noexcept {
   constexpr uint64_t bits = mask & ~uint64_t(0x80);
   for (size_t index = 0; index < entries_per_half; ++index) {
     uint64_t word = 0;
@@ -279,23 +279,17 @@ constexpr bool pext_is_exact() noexcept {
         word |= remaining & (~remaining + 1);
       }
     }
-    if (pext<mask>(word) != 2 * index ||
-        pext<mask>(word | ~bits) != 2 * index) {
+    if (dot_index<mask>(word) != 2 * index ||
+        dot_index<mask>(word | ~bits) != 2 * index) {
       return false;
     }
   }
   return true;
 }
 
-static_assert(pext_is_exact<head_digit_bits>() &&
-                  pext_is_exact<tail_digit_bits>(),
+static_assert(dot_index_is_exact<head_digit_bits>() &&
+                  dot_index_is_exact<tail_digit_bits>(),
               "the multiply must match pext");
-#else
-template <uint64_t mask>
-ada_really_inline size_t pext(uint64_t word) noexcept {
-  return static_cast<size_t>(_pext_u64(word, mask));
-}
-#endif
 
 }  // namespace ipv4_hybrid
 
@@ -352,16 +346,15 @@ ada_really_inline uint64_t parse_ipv4_hybrid(const char* data,
   // the two loads above.
   const char* vector_data = data;
   __asm__("" : "+r"(vector_data));
-  const __m128i head_tail = _mm_blend_epi32(
+  const __m128i head_tail = _mm_unpacklo_epi64(
       _mm_loadl_epi64(reinterpret_cast<const __m128i*>(vector_data)),
-      _mm_broadcastq_epi64(_mm_loadl_epi64(
-          reinterpret_cast<const __m128i*>(vector_data + tail_offset))),
-      0b1100);
+      _mm_loadl_epi64(
+          reinterpret_cast<const __m128i*>(vector_data + tail_offset)));
 
   const size_t index_low =
-      ipv4_hybrid::pext<ipv4_hybrid::head_digit_bits>(head);
+      ipv4_hybrid::dot_index<ipv4_hybrid::head_digit_bits>(head);
   const size_t index_high =
-      ipv4_hybrid::pext<ipv4_hybrid::tail_digit_bits>(tail);
+      ipv4_hybrid::dot_index<ipv4_hybrid::tail_digit_bits>(tail);
 
   if (len - hybrid_table.get_length<low>(index_low) !=
       hybrid_table.get_length<high>(index_high)) {
@@ -431,7 +424,7 @@ ada_really_inline uint64_t try_parse_ipv4_hybrid(const char* data,
  *
  * On AVX-512BW+VL+VBMI2 targets, uses a table-free SIMD parse (masked
  * load, no source over-read) based on parse_ipv4_avx512vl_notab5.
- * On x86-64 AVX2 + BMI2 targets, uses the hybrid pext + pshufb parse (two
+ * On x86-64 SSE4.1 targets, uses the hybrid table + pshufb parse (two
  * 8-byte loads, no source over-read, small compile-time lookup table).
  * Otherwise uses an unrolled scalar path (typically faster than SSE2/NEON
  * pre-validation for these 7-16 byte hosts).
