@@ -128,7 +128,10 @@ inline std::ostream& operator<<(std::ostream& out, const ada::url& u) {
   return out;
 }
 
-inline void url::update_base_hostname(std::string_view input) { host = input; }
+inline void url::update_base_hostname(std::string_view input) {
+  host_type = DEFAULT;
+  host = input;
+}
 
 inline void url::update_unencoded_base_hash(std::string_view input) {
   // We do the percent encoding
