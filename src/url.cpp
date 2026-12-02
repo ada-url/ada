@@ -736,7 +736,6 @@ bool url::set_host_or_hostname(const std::string_view input) {
     // If host is "localhost", then set host to the empty string.
     if (host == "localhost") {
       host = "";
-      host_type = DEFAULT;
     }
   }
   return check_url_size();
