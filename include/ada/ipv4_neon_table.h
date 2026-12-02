@@ -33,7 +33,7 @@ namespace ada::checkers::detail::ipv4_neon {
 inline constexpr size_t entries_per_half = 32;
 
 // The bits that tell digits ('0'-'9' have bit 4 set) from dots (bit 4 clear):
-// chars 1, 3, 4, 5 and 6 of each 8-char half.
+// chars 1, 3, 4, 5 and 6 of the head, chars 1, 2, 3, 4 and 6 of the tail.
 inline constexpr uint64_t head_digit_bits = 0x0010101010001000;
 inline constexpr uint64_t tail_digit_bits = 0x0010001010101000;
 
