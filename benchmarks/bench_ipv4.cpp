@@ -143,9 +143,13 @@ std::vector<std::string> split_string(const std::string& s,
   return tokens;
 }
 
+// With reshuffle, the URLs are visited in a new random order on every pass
+// (the shuffle itself is not timed), so the branch predictor cannot learn the
+// sequence from one pass to the next.
 template <class ResultType>
 void run_benchmark(benchmark::State& state,
-                   const std::vector<std::string_view>& urls) {
+                   const std::vector<std::string_view>& urls,
+                   bool reshuffle = false) {
   if (urls.empty()) return;
 
   double bytes = bytes_for(urls);
@@ -154,9 +158,15 @@ void run_benchmark(benchmark::State& state,
   auto order = make_permutation(count, 0x12345678);
   auto strides = make_strides(count);
 
+  std::mt19937_64 shuffle_rng(0x9e3779b97f4a7c15);
   size_t iter = 0;
   volatile size_t success = 0;
   for (auto _ : state) {
+    if (reshuffle) {
+      state.PauseTiming();
+      std::shuffle(order.begin(), order.end(), shuffle_rng);
+      state.ResumeTiming();
+    }
     size_t stride = strides[iter % strides.size()];
     size_t pos = iter % count;
 
@@ -178,6 +188,9 @@ void run_benchmark(benchmark::State& state,
   if (collector.has_events()) {
     counters::event_aggregate aggregate{};
     for (size_t i = 0; i < N; i++) {
+      if (reshuffle) {
+        std::shuffle(order.begin(), order.end(), shuffle_rng);
+      }
       std::atomic_thread_fence(std::memory_order_acquire);
       collector.start();
       size_t stride = strides[i % strides.size()];
@@ -319,10 +332,10 @@ struct DataGenerator {
   static const std::vector<std::string_view>& GetRealisticWorkload() {
     static DataGenerator instance = []() {
       DataGenerator gen;
-      // Many short addresses repeat, so a few thousand URLs replayed over and
-      // over let the branch predictor learn the sequence. 100000 is beyond
-      // what current predictors memorize.
-      constexpr size_t count = 100000;
+      // Many short addresses repeat, so replaying the same sequence of URLs
+      // lets the branch predictor learn it. The Realistic benchmarks
+      // reshuffle the order on every pass instead (see run_benchmark).
+      constexpr size_t count = 5000;
       std::mt19937_64 rng(42);
       gen.storage.reserve(count);
       gen.views.reserve(count);
@@ -410,13 +423,14 @@ static void Bench_IPv4_Decimal_Aggregator(benchmark::State& state) {
 BENCHMARK(Bench_IPv4_Decimal_Aggregator);
 
 static void Bench_IPv4_Realistic_AdaURL(benchmark::State& state) {
-  run_benchmark<ada::url>(state, DataGenerator::GetRealisticWorkload());
+  run_benchmark<ada::url>(state, DataGenerator::GetRealisticWorkload(),
+                          /*reshuffle=*/true);
 }
 BENCHMARK(Bench_IPv4_Realistic_AdaURL);
 
 static void Bench_IPv4_Realistic_Aggregator(benchmark::State& state) {
-  run_benchmark<ada::url_aggregator>(state,
-                                     DataGenerator::GetRealisticWorkload());
+  run_benchmark<ada::url_aggregator>(
+      state, DataGenerator::GetRealisticWorkload(), /*reshuffle=*/true);
 }
 BENCHMARK(Bench_IPv4_Realistic_Aggregator);
 
