@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iterator>
 #include <numeric>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <random>
@@ -142,9 +143,13 @@ std::vector<std::string> split_string(const std::string& s,
   return tokens;
 }
 
+// With reshuffle, the URLs are visited in a new random order on every pass
+// (the shuffle itself is not timed), so the branch predictor cannot learn the
+// sequence from one pass to the next.
 template <class ResultType>
 void run_benchmark(benchmark::State& state,
-                   const std::vector<std::string_view>& urls) {
+                   const std::vector<std::string_view>& urls,
+                   bool reshuffle = false) {
   if (urls.empty()) return;
 
   double bytes = bytes_for(urls);
@@ -153,9 +158,15 @@ void run_benchmark(benchmark::State& state,
   auto order = make_permutation(count, 0x12345678);
   auto strides = make_strides(count);
 
+  std::mt19937_64 shuffle_rng(0x9e3779b97f4a7c15);
   size_t iter = 0;
   volatile size_t success = 0;
   for (auto _ : state) {
+    if (reshuffle) {
+      state.PauseTiming();
+      std::shuffle(order.begin(), order.end(), shuffle_rng);
+      state.ResumeTiming();
+    }
     size_t stride = strides[iter % strides.size()];
     size_t pos = iter % count;
 
@@ -177,6 +188,9 @@ void run_benchmark(benchmark::State& state,
   if (collector.has_events()) {
     counters::event_aggregate aggregate{};
     for (size_t i = 0; i < N; i++) {
+      if (reshuffle) {
+        std::shuffle(order.begin(), order.end(), shuffle_rng);
+      }
       std::atomic_thread_fence(std::memory_order_acquire);
       collector.start();
       size_t stride = strides[i % strides.size()];
@@ -222,6 +236,72 @@ void run_benchmark(benchmark::State& state,
       double(count), benchmark::Counter::kIsIterationInvariantRate);
 }
 
+// A model of the IPv4 literals found in real URLs. Uniformly random addresses
+// (the Decimal workload) are almost all 11 to 15 characters long and rarely
+// repeat. Real IP-literal hosts are dominated by a few short, repeated
+// addresses (loopback, home routers, "all interfaces", public resolvers, the
+// cloud metadata endpoint) and by private networks, with public unicast
+// addresses making up the rest. The weights are a model, not a measurement.
+// Only the raw output of std::mt19937_64 is used (no distributions, no
+// unsequenced calls), so every standard library generates the same list.
+std::string make_realistic_ipv4(std::mt19937_64& rng) {
+  auto below = [&rng](uint64_t n) { return rng() % n; };
+  auto between = [&below](uint64_t lo, uint64_t hi) {
+    return lo + below(hi - lo + 1);
+  };
+  auto quad = [](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    return std::to_string(a) + "." + std::to_string(b) + "." +
+           std::to_string(c) + "." + std::to_string(d);
+  };
+  static constexpr std::string_view kWellKnown[] = {
+      "8.8.8.8", "8.8.4.4",        "1.1.1.1",        "1.0.0.1",
+      "9.9.9.9", "208.67.222.222", "169.254.169.254"};
+  const uint64_t r = below(100);
+  if (r < 20) return "127.0.0.1";
+  if (r < 23) {
+    if (below(2)) return "127.0.1.1";
+    const uint64_t d = between(2, 9);
+    return quad(127, 0, 0, d);
+  }
+  if (r < 29) return "0.0.0.0";
+  if (r < 37) return "192.168.1.1";
+  if (r < 41) return "192.168.0.1";
+  if (r < 42) return "192.168.1.254";
+  if (r < 54) {  // other hosts on a home network
+    const uint64_t t = below(5);
+    const uint64_t c = t < 2 ? 0 : t < 4 ? 1 : between(2, 255);
+    const uint64_t d = between(2, 254);
+    return quad(192, 168, c, d);
+  }
+  if (r < 57) return "10.0.0.1";
+  if (r < 66) {
+    const uint64_t b = below(2) ? 0 : below(256);
+    const uint64_t c = below(256);
+    const uint64_t d = between(1, 254);
+    return quad(10, b, c, d);
+  }
+  if (r < 70) {
+    if (below(2)) {  // Docker's default bridge network
+      const uint64_t d = between(2, 20);
+      return quad(172, 17, 0, d);
+    }
+    const uint64_t b = between(16, 31);
+    const uint64_t c = below(256);
+    const uint64_t d = between(1, 254);
+    return quad(172, b, c, d);
+  }
+  if (r < 75) return std::string(kWellKnown[below(std::size(kWellKnown))]);
+  // Public unicast, approximately: skip the first octets used above.
+  uint64_t a;
+  do {
+    a = between(1, 223);
+  } while (a == 10 || a == 127 || a == 172 || a == 192);
+  const uint64_t b = below(256);
+  const uint64_t c = below(256);
+  const uint64_t d = between(1, 254);
+  return quad(a, b, c, d);
+}
+
 struct DataGenerator {
   std::vector<std::string> storage;
   std::vector<std::string_view> views;
@@ -242,6 +322,25 @@ struct DataGenerator {
                          std::to_string(octet(rng)) + "." +
                          std::to_string(octet(rng));
         gen.storage.push_back(std::move(ip));
+        gen.views.push_back(gen.storage.back());
+      }
+      return gen;
+    }();
+    return instance.views;
+  }
+
+  static const std::vector<std::string_view>& GetRealisticWorkload() {
+    static DataGenerator instance = []() {
+      DataGenerator gen;
+      // Many short addresses repeat, so replaying the same sequence of URLs
+      // lets the branch predictor learn it. The Realistic benchmarks
+      // reshuffle the order on every pass instead (see run_benchmark).
+      constexpr size_t count = 5000;
+      std::mt19937_64 rng(42);
+      gen.storage.reserve(count);
+      gen.views.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        gen.storage.push_back("http://" + make_realistic_ipv4(rng));
         gen.views.push_back(gen.storage.back());
       }
       return gen;
@@ -322,6 +421,18 @@ static void Bench_IPv4_Decimal_Aggregator(benchmark::State& state) {
                                      DataGenerator::GetDecimalWorkload());
 }
 BENCHMARK(Bench_IPv4_Decimal_Aggregator);
+
+static void Bench_IPv4_Realistic_AdaURL(benchmark::State& state) {
+  run_benchmark<ada::url>(state, DataGenerator::GetRealisticWorkload(),
+                          /*reshuffle=*/true);
+}
+BENCHMARK(Bench_IPv4_Realistic_AdaURL);
+
+static void Bench_IPv4_Realistic_Aggregator(benchmark::State& state) {
+  run_benchmark<ada::url_aggregator>(
+      state, DataGenerator::GetRealisticWorkload(), /*reshuffle=*/true);
+}
+BENCHMARK(Bench_IPv4_Realistic_Aggregator);
 
 static void Bench_IPv4_NonDecimal_AdaURL(benchmark::State& state) {
   run_benchmark<ada::url>(state, DataGenerator::GetNonDecimalWorkload());
