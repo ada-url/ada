@@ -319,7 +319,10 @@ struct DataGenerator {
   static const std::vector<std::string_view>& GetRealisticWorkload() {
     static DataGenerator instance = []() {
       DataGenerator gen;
-      constexpr size_t count = 5000;
+      // Many short addresses repeat, so a few thousand URLs replayed over and
+      // over let the branch predictor learn the sequence. 100000 is beyond
+      // what current predictors memorize.
+      constexpr size_t count = 100000;
       std::mt19937_64 rng(42);
       gen.storage.reserve(count);
       gen.views.reserve(count);
