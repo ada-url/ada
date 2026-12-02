@@ -1004,6 +1004,60 @@ TYPED_TEST(basic_tests, node_issue_48254) {
   SUCCEED();
 }
 
+TYPED_TEST(basic_tests, host_setters_update_host_type) {
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {"http://127.0.0.1/path", "example.com"},
+      {"http://127.0.0.1/path", "EXAMPLE.COM"},
+      {"http://127.0.0.1/path", "%65XAMPLE.com"},
+      {"http://127.0.0.1/path", "\xc3\xa9.com"},
+      {"http://[::1]/path", "example.com"},
+      {"custom://[::1]/path", "opaque"},
+      {"custom://[::1]/path", ""},
+      {"file://127.0.0.1/path", ""},
+      {"file://127.0.0.1/path", "localhost"},
+  };
+  for (bool hostname : {false, true}) {
+    for (const auto& [href, host] : cases) {
+      SCOPED_TRACE(href);
+      SCOPED_TRACE(host);
+      SCOPED_TRACE(hostname);
+      auto url = ada::parse<TypeParam>(href);
+      ASSERT_TRUE(url);
+      for (std::string_view invalid_host : {"[", "[::1", "[::gg]"}) {
+        SCOPED_TRACE(invalid_host);
+        const auto host_type = url->host_type;
+        const auto original_href = std::string(url->get_href());
+        ASSERT_FALSE(hostname ? url->set_hostname(invalid_host)
+                              : url->set_host(invalid_host));
+        EXPECT_EQ(url->host_type, host_type);
+        EXPECT_EQ(url->get_href(), original_href);
+      }
+      ASSERT_TRUE(hostname ? url->set_hostname(host) : url->set_host(host));
+      auto reparsed = ada::parse<TypeParam>(url->get_href());
+      ASSERT_TRUE(reparsed);
+      EXPECT_EQ(url->host_type, reparsed->host_type);
+    }
+  }
+}
+
+TYPED_TEST(basic_tests, relative_resolution_preserves_host_type) {
+  for (std::string_view href : {"http://127.0.0.1/a/b", "http://[::1]/a/b",
+                                "file://127.0.0.1/a/b", "file://[::1]/a/b"}) {
+    auto base = ada::parse<TypeParam>(href);
+    ASSERT_TRUE(base);
+    for (std::string_view input : {"../x", "/../x"}) {
+      SCOPED_TRACE(href);
+      SCOPED_TRACE(input);
+      auto url = ada::parse<TypeParam>(input, &*base);
+      ASSERT_TRUE(url);
+      auto reparsed = ada::parse<TypeParam>(url->get_href());
+      ASSERT_TRUE(reparsed);
+      EXPECT_EQ(url->host_type, base->host_type);
+      EXPECT_EQ(url->host_type, reparsed->host_type);
+    }
+  }
+}
+
 TYPED_TEST(basic_tests, url_host_type) {
   ASSERT_EQ(ada::parse<TypeParam>("http://localhost:3000")->host_type,
             ada::url_host_type::DEFAULT);

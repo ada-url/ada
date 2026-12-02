@@ -335,6 +335,7 @@ ada_really_inline bool url::parse_scheme(const std::string_view input) {
 }
 
 ada_really_inline bool url::parse_host(std::string_view input) {
+  host_type = DEFAULT;
   ada_log("parse_host ", input, " [", input.size(), " bytes]");
   if (input.empty()) {
     return is_valid = false;
@@ -703,6 +704,7 @@ bool url::set_host_or_hostname(const std::string_view input) {
       // special.
       if (host_view.empty() && !is_special()) {
         host = "";
+        host_type = DEFAULT;
         return check_url_size();
       }
 
@@ -723,6 +725,7 @@ bool url::set_host_or_hostname(const std::string_view input) {
   if (new_host.empty()) {
     // Set url's host to the empty string.
     host = "";
+    host_type = DEFAULT;
   } else {
     // Let host be the result of host parsing buffer with url is not special.
     if (!parse_host(new_host)) {
@@ -733,6 +736,7 @@ bool url::set_host_or_hostname(const std::string_view input) {
     // If host is "localhost", then set host to the empty string.
     if (host == "localhost") {
       host = "";
+      host_type = DEFAULT;
     }
   }
   return check_url_size();
