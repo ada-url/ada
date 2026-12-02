@@ -17,6 +17,8 @@
 #define ADA_AVX512_IPV4 1
 #elif defined(__x86_64__) && defined(__AVX2__) && defined(__BMI2__)
 #define ADA_HYBRID_IPV4 1
+#elif defined(ADA_NEON) && !defined(__AARCH64EB__)
+#define ADA_NEON_IPV4 1
 #endif
 
 #if defined(ADA_AVX512_IPV4) || defined(ADA_HYBRID_IPV4)
@@ -24,6 +26,10 @@
 #endif
 #if defined(ADA_HYBRID_IPV4)
 #include "ada/ipv4_hybrid_table.h"
+#endif
+#if defined(ADA_NEON_IPV4)
+#include <arm_neon.h>
+#include "ada/ipv4_neon_table.h"
 #endif
 
 namespace ada::checkers {
@@ -420,6 +426,130 @@ ada_really_inline uint64_t try_parse_ipv4_hybrid(const char* data,
 }
 #endif  // ADA_HYBRID_IPV4
 
+#if defined(ADA_NEON_IPV4)
+// Only 7 chars: every octet is a single digit, so check the chars directly.
+ada_really_inline uint64_t parse_ipv4_seven_chars_neon(const char* data,
+                                                       size_t len) noexcept {
+  if (len != 7) {
+    return ipv4_fast_fail;
+  }
+
+  uint32_t head;
+  uint32_t tail;
+  std::memcpy(&head, data, 4);
+  std::memcpy(&tail, data + 3, 4);
+
+  static constexpr uint8_t offsets[8] = {'0', '.', '0', '.',
+                                         '.', '0', '.', '0'};
+  static constexpr uint8_t limits[8] = {9, 0, 9, 0, 0, 9, 0, 9};
+  // d, c, b, a: the packed address.
+  static constexpr uint8_t order[8] = {7, 5, 2, 0, 0xFF, 0xFF, 0xFF, 0xFF};
+
+  const uint8x8_t values =
+      vsub_u8(vreinterpret_u8_u32(vset_lane_u32(tail, vdup_n_u32(head), 1)),
+              vld1_u8(offsets));
+  if (vget_lane_u64(vreinterpret_u64_u8(vqsub_u8(values, vld1_u8(limits))),
+                    0) != 0) {
+    return ipv4_fast_fail;
+  }
+  return vget_lane_u32(vreinterpret_u32_u8(vtbl1_u8(values, vld1_u8(order))),
+                       0);
+}
+
+// The parse_ipv4_hybrid scheme on NEON, with its own table (see
+// ipv4_neon_table.h). After the tbl, each octet owns four lanes:
+//   lane:    0  1  2  3    4  5  6  7    8  9 10 11   12 13 14 15
+//   holds:  Hd Td Od  -   Hc Tc Oc  .   Hb Tb Ob  .   Ha Ta Oa  .
+//   weight: 100 10 1  0  100 10 1  0   100 10 1  0   100 10 1  0
+// Strict four-group dotted-decimal, no trailing dot: unusual-but-valid forms
+// (octal, hex, leading zeros, fewer than four parts) return ipv4_fast_fail so
+// the general parser runs.
+ada_really_inline uint64_t parse_ipv4_neon(const char* data,
+                                           size_t len) noexcept {
+  using ipv4_neon::high;
+  using ipv4_neon::low;
+  using ipv4_neon::neon_table;
+
+  const size_t tail_offset = len - 8;
+  if (tail_offset > 7) [[unlikely]] {
+    return parse_ipv4_seven_chars_neon(data, len);
+  }
+
+  uint64_t head;
+  uint64_t tail;
+  std::memcpy(&head, data, 8);
+  std::memcpy(&tail, data + tail_offset, 8);
+
+  const size_t index_low = ipv4_neon::pext<ipv4_neon::head_digit_bits>(head);
+  const size_t index_high = ipv4_neon::pext<ipv4_neon::tail_digit_bits>(tail);
+
+  if (len - neon_table.shares[low][index_low] !=
+      neon_table.shares[high][index_high]) {
+    return ipv4_fast_fail;
+  }
+
+  const uint64x2_t low_entry = vreinterpretq_u64_u8(
+      vld1q_u8(neon_table.entries[low][index_low].pattern.data()));
+  const uint64x2_t high_entry = vreinterpretq_u64_u8(
+      vld1q_u8(neon_table.entries[high][index_high].pattern.data()));
+  // Each entry is its pattern, then its sub: high takes lanes 0-7.
+  const uint8x16_t pattern =
+      vreinterpretq_u8_u64(vzip1q_u64(high_entry, low_entry));
+  const uint8x16_t sub =
+      vreinterpretq_u8_u64(vzip2q_u64(high_entry, low_entry));
+
+  const uint8x16_t head_tail = vcombine_u8(vcreate_u8(head), vcreate_u8(tail));
+  const uint8x16_t lanes =
+      vqtbl1q_u8(vsubq_u8(head_tail, vdupq_n_u8('0')), pattern);
+
+  // Widening multiplies, then two pairwise adds: one sum per octet, in u16
+  // lanes 0-3 (D, C, B, A).
+  static constexpr uint8_t weights[16] = {100, 10, 1, 0, 100, 10, 1, 0,
+                                          100, 10, 1, 0, 100, 10, 1, 0};
+  const uint8x16_t weight = vld1q_u8(weights);
+  const uint16x8_t products =
+      vpaddq_u16(vmull_u8(vget_low_u8(lanes), vget_low_u8(weight)),
+                 vmull_high_u8(lanes, weight));
+  const uint16x4_t sums = vget_low_u16(vpaddq_u16(products, products));
+
+  // A digit lane minus its sub must be at most 9 - sub (so 1-9 on a leading
+  // digit), a dot lane (7, 11, 15) minus its sub exactly 0; lane 3 (D has no
+  // dot) always holds 0.
+  static constexpr uint8_t flips[16] = {9, 9, 9, 0,    9, 9, 9, 0xFE,
+                                        9, 9, 9, 0xFE, 9, 9, 9, 0xFE};
+  const uint8x16_t bad_lanes =
+      vqsubq_u8(vsubq_u8(lanes, sub), veorq_u8(sub, vld1q_u8(flips)));
+  const uint16x4_t too_big = vshr_n_u16(sums, 8);
+  const uint8x16_t errors = vorrq_u8(
+      bad_lanes, vreinterpretq_u8_u16(vcombine_u16(too_big, vdup_n_u16(0))));
+  if (vmaxvq_u32(vreinterpretq_u32_u8(errors)) != 0) [[unlikely]] {
+    return ipv4_fast_fail;
+  }
+
+  return vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(sums, sums))),
+                       0);
+}
+
+// The same, after dropping the trailing dot. Kept out of line: it only runs
+// for the rare "1.2.3.4." form.
+ada_never_inline uint64_t parse_ipv4_neon_trailing_dot(const char* data,
+                                                       size_t len) noexcept {
+  return parse_ipv4_neon(data, len - 1);
+}
+
+// One trailing dot is WHATWG-legal ("1.2.3.4."), but a strict address never
+// ends with one: the dot is only looked at once the strict parse has failed,
+// which keeps it off the common path.
+ada_really_inline uint64_t try_parse_ipv4_neon(const char* data,
+                                               size_t len) noexcept {
+  const uint64_t result = parse_ipv4_neon(data, len);
+  if (result != ipv4_fast_fail || data[len - 1] != '.') {
+    return result;
+  }
+  return parse_ipv4_neon_trailing_dot(data, len);
+}
+#endif  // ADA_NEON_IPV4
+
 }  // namespace detail
 
 /**
@@ -430,6 +560,8 @@ ada_really_inline uint64_t try_parse_ipv4_hybrid(const char* data,
  * load, no source over-read) based on parse_ipv4_avx512vl_notab5.
  * On x86-64 AVX2 + BMI2 targets, uses the hybrid pext + pshufb parse (two
  * 8-byte loads, no source over-read, small compile-time lookup table).
+ * On little-endian AArch64, uses the same scheme with NEON tbl in place of
+ * pshufb and a multiply in place of pext.
  * Otherwise uses an unrolled scalar path (typically faster than SSE2/NEON
  * pre-validation for these 7-16 byte hosts).
  */
@@ -446,6 +578,8 @@ try_parse_ipv4_fast(std::string_view input) noexcept {
   return detail::try_parse_ipv4_avx512(data, len);
 #elif defined(ADA_HYBRID_IPV4)
   return detail::try_parse_ipv4_hybrid(data, len);
+#elif defined(ADA_NEON_IPV4)
+  return detail::try_parse_ipv4_neon(data, len);
 #else
   return detail::parse_ipv4_decimal_scalar(data, data + len);
 #endif

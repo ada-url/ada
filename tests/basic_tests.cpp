@@ -1,7 +1,10 @@
 #include "ada.h"
 #include "gtest/gtest.h"
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <random>
+#include <string>
 
 using Types = testing::Types<ada::url, ada::url_aggregator>;
 template <class T>
@@ -1180,6 +1183,51 @@ TEST(ipv4_fast_path, packed_decimal_and_rejects) {
   ASSERT_EQ(try_parse_ipv4_fast("01.2.3.4"), ipv4_fast_fail);
   ASSERT_EQ(try_parse_ipv4_fast("127.1"), ipv4_fast_fail);
   ASSERT_EQ(try_parse_ipv4_fast("1.2.3.4.5"), ipv4_fast_fail);
+}
+
+// The SIMD fast paths (AVX-512, AVX2, NEON) must agree with the portable
+// scalar parse on every input: valid addresses, the same with one char
+// changed or a leading zero added, and random strings of digits, dots and
+// other bytes.
+TEST(ipv4_fast_path, matches_scalar) {
+  using ada::checkers::try_parse_ipv4_fast;
+  using ada::checkers::detail::parse_ipv4_decimal_scalar;
+  // Only the raw engine output, so every standard library draws the same.
+  std::mt19937_64 rng(1234);
+  const std::string_view alphabet = "0123456789.0123456789..x/\x80\xff";
+  auto pick = [&] { return alphabet[rng() % alphabet.size()]; };
+  auto octet = [&] { return std::to_string(rng() % 256); };
+  for (size_t iteration = 0; iteration < 1000000; ++iteration) {
+    std::string input;
+    switch (iteration % 3) {
+      case 0:
+        input = octet() + "." + octet() + "." + octet() + "." + octet();
+        break;
+      case 1:
+        input = octet() + "." + octet() + "." + octet() + "." + octet();
+        if (rng() % 2 == 0) {
+          input[rng() % input.size()] = pick();
+        } else {
+          input.insert(rng() % (input.size() + 1), 1, '0');
+        }
+        if (rng() % 8 == 0) {
+          input += '.';
+        }
+        break;
+      default:
+        input.resize(7 + rng() % 10);
+        for (char& c : input) {
+          c = pick();
+        }
+        break;
+    }
+    const char* data = input.data();
+    const uint64_t expected =
+        (input.size() < 7 || input.size() > 16)
+            ? ada::checkers::ipv4_fast_fail
+            : parse_ipv4_decimal_scalar(data, data + input.size());
+    ASSERT_EQ(try_parse_ipv4_fast(input), expected) << input;
+  }
 }
 
 // https://github.com/nodejs/undici/pull/2971
