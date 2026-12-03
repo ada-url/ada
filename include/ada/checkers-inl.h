@@ -166,16 +166,16 @@ parse_ipv4_decimal_scalar(const char* p, const char* pend) noexcept {
 // rebuilding them with immediate moves and broadcasts on every call.
 alignas(16) inline uint8_t ipv4_avx512_k[12][16] = {
     {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},  // source
-    {3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 4},  // av pattern
-    {0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD, 0xFE, 0, 0xFC,
-     0xFD, 0xFE, 0},  // av offsets
+    {3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 4},         // av pattern
+    {0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD,
+     0xFE, 0},                                                // av offsets
     {3, 3, 3, 0, 7, 7, 7, 4, 11, 11, 11, 8, 15, 15, 15, 12},  // bv from av
     {0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF,
      0xFF},  // fill
-    {'.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.',
-     '.', '.'},  // dots
+    {'.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.',
+     '.'},  // dots
     {0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0,
-     0xD0, 0xD0, 0xD0, 0xD0},  // -'0'
+     0xD0, 0xD0, 0xD0, 0xD0},                                      // -'0'
     {100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0},  // weights
     {1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0},  // lead-digit bound
     {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9},  // upper bound
@@ -199,8 +199,8 @@ ada_really_inline bool ipv4_avx512_strict(const char* data, size_t len,
   const __m128i dots = K(5);
   const __m128i raw = _mm_mask_loadu_epi8(dots, static_cast<__mmask16>(kmi),
                                           reinterpret_cast<const void*>(data));
-  const __mmask16 m = _mm_mask_cmpeq_epi8_mask(
-      static_cast<__mmask16>(2 * kmi + 1), raw, dots);
+  const __mmask16 m =
+      _mm_mask_cmpeq_epi8_mask(static_cast<__mmask16>(2 * kmi + 1), raw, dots);
   const __m128i c = _mm_maskz_compress_epi8(m, K(0));
   const __m128i av = _mm_add_epi8(_mm_shuffle_epi8(c, K(1)), K(2));
   const __m128i bv = _mm_shuffle_epi8(av, K(3));
@@ -215,8 +215,8 @@ ada_really_inline bool ipv4_avx512_strict(const char* data, size_t len,
       _mm_madd_epi16(_mm_maddubs_epi16(lanes, K(7)), _mm_set1_epi16(1));
 #endif
   const __m128i lb = _mm_and_si128(_mm_cmpeq_epi8(av, bv), K(8));
-  const __m128i chk = _mm_ternarylogic_epi32(lanes, _mm_slli_epi16(sums, 4),
-                                             K(10), 0xF8);
+  const __m128i chk =
+      _mm_ternarylogic_epi32(lanes, _mm_slli_epi16(sums, 4), K(10), 0xF8);
   const __mmask16 above = _mm_cmpge_epu8_mask(lanes, lb);
   const __mmask16 good = _mm_mask_cmple_epu8_mask(above, chk, K(9));
   if (static_cast<uint32_t>(good) != 0xFFFFu) [[unlikely]] {

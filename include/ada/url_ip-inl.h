@@ -193,8 +193,8 @@ ada_really_inline void ipv6_gather(__m128i ends, __m128i prev, __m512i nib,
 // >= len (2 <= len <= 45, no '.' in the address). Returns whether the address
 // is valid; when it is, `address` holds the eight hextets. Derived from
 // vtlmks/ipv6-avx512 (Peter Fors, MIT), via simdip's ipv6_direct.h.
-ada_really_inline bool ipv6_avx512_core(__m512i v, size_t len,
-                                        std::array<uint16_t, 8>& address) noexcept {
+ada_really_inline bool ipv6_avx512_core(
+    __m512i v, size_t len, std::array<uint16_t, 8>& address) noexcept {
   // ':' rather than 0x80 for the colon, so a clamped index reads a zero nibble.
   alignas(64) static constexpr uint8_t hex_lo[64] = {
       0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
@@ -293,13 +293,14 @@ ada_never_inline bool ipv6_avx512_dotted(const char* data, size_t len,
                                          std::array<uint16_t, 8>& address,
                                          bool& valid) noexcept {
   const uint64_t act = _bzhi_u64(~0ULL, static_cast<uint32_t>(len));
-  const uint64_t colons = static_cast<uint64_t>(_mm512_cmpeq_epi8_mask(
-                              v, _mm512_set1_epi8(':'))) &
-                          act;
+  const uint64_t colons =
+      static_cast<uint64_t>(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(':'))) &
+      act;
   if (colons == 0) {
     return false;
   }
-  const uint32_t last_colon = 63u - static_cast<uint32_t>(std::countl_zero(colons));
+  const uint32_t last_colon =
+      63u - static_cast<uint32_t>(std::countl_zero(colons));
   if (static_cast<uint32_t>(std::countr_zero(dots)) <= last_colon) {
     return false;
   }
@@ -341,13 +342,12 @@ ada_really_inline bool try_parse_ipv6_avx512(const char* data, size_t len,
       static_cast<__mmask64>(_bzhi_u64(~0ULL, static_cast<uint32_t>(len)));
   // Merging ':' into the tail makes the terminator at `len` a real colon, so
   // the compress mask never has to be rebuilt in a general register.
-  const __m512i v =
-      _mm512_mask_loadu_epi8(_mm512_set1_epi8(':'), active, data);
+  const __m512i v = _mm512_mask_loadu_epi8(_mm512_set1_epi8(':'), active, data);
   // An embedded dotted quad is the one valid form the core does not cover.
   // Because that is the only gap, every other input it does not accept is
   // invalid, which is what makes `valid = false` safe.
-  const uint64_t dots = static_cast<uint64_t>(
-      _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('.')));
+  const uint64_t dots =
+      static_cast<uint64_t>(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('.')));
   if (dots) [[unlikely]] {
     return ipv6_avx512_dotted(data, len, v, dots, address, valid);
   }
