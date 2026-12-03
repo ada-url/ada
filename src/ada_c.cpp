@@ -66,6 +66,105 @@ struct ada_url_components {
   uint32_t search_start;
   uint32_t hash_start;
 };
+}  // extern "C"
+
+namespace {
+
+inline ada::url_aggregator* get_valid_url(ada_url result) noexcept {
+  ada::result<ada::url_aggregator>& r = get_instance(result);
+  return r ? &r.value() : nullptr;
+}
+
+inline ada::url_search_params* get_valid_search_params(
+    ada_url_search_params result) noexcept {
+  auto& r = *static_cast<ada::result<ada::url_search_params>*>(result);
+  return r ? &r.value() : nullptr;
+}
+
+inline ada_string to_ada_string(std::string_view view) noexcept {
+  return ada_string_create(view.data(), view.length());
+}
+
+inline ada_owned_string make_owned_string(std::string_view out) noexcept {
+  ada_owned_string owned{};
+  owned.length = out.size();
+  // +1 for a trailing NUL. length does not include it. (#1307)
+  char* buf = new char[owned.length + 1];
+  memcpy(buf, out.data(), owned.length);
+  buf[owned.length] = '\0';
+  owned.data = buf;
+  return owned;
+}
+
+template <auto Getter>
+inline ada_string get_url_string(ada_url result) noexcept {
+  if (auto* url = get_valid_url(result)) {
+    return to_ada_string((url->*Getter)());
+  }
+  return ada_string_create(nullptr, 0);
+}
+
+template <auto Setter>
+inline bool set_url_string(ada_url result, const char* input,
+                           size_t length) noexcept {
+  auto* url = get_valid_url(result);
+  return url && (url->*Setter)(std::string_view(input, length));
+}
+
+template <auto Predicate>
+inline bool check_url_flag(ada_url result) noexcept {
+  auto* url = get_valid_url(result);
+  return url && (url->*Predicate)();
+}
+
+// next() returns views into the iterator's params, so each C iterator owns a
+// copy that outlives ada_free_search_params and later mutations.
+template <typename Iter, Iter (ada::url_search_params::*MakeIter)()>
+struct ada_c_search_params_iter {
+  ada::url_search_params params{};
+  Iter iter = (params.*MakeIter)();
+};
+
+using ada_c_search_params_keys_iter =
+    ada_c_search_params_iter<ada::url_search_params_keys_iter,
+                             &ada::url_search_params::get_keys>;
+using ada_c_search_params_values_iter =
+    ada_c_search_params_iter<ada::url_search_params_values_iter,
+                             &ada::url_search_params::get_values>;
+using ada_c_search_params_entries_iter =
+    ada_c_search_params_iter<ada::url_search_params_entries_iter,
+                             &ada::url_search_params::get_entries>;
+
+template <typename Wrapper>
+inline void* make_search_params_iter(ada_url_search_params result) {
+  if (auto* params = get_valid_search_params(result)) {
+    return new Wrapper{*params};
+  }
+  return new Wrapper{};
+}
+
+template <typename Wrapper>
+inline ada_string search_params_string_iter_next(void* result) {
+  auto* r = static_cast<Wrapper*>(result);
+  if (!r) {
+    return ada_string_create(nullptr, 0);
+  }
+  auto next = r->iter.next();
+  if (!next.has_value()) {
+    return ada_string_create(nullptr, 0);
+  }
+  return to_ada_string(*next);
+}
+
+template <typename Wrapper>
+inline bool search_params_iter_has_next(void* result) {
+  auto* r = static_cast<Wrapper*>(result);
+  return r && r->iter.has_next();
+}
+
+}  // namespace
+
+extern "C" {
 
 ada_url ada_parse(const char* input, size_t length) noexcept {
   return new ada::result<ada::url_aggregator>(
@@ -96,36 +195,24 @@ bool ada_can_parse_with_base(const char* input, size_t input_length,
 }
 
 void ada_free(ada_url result) noexcept {
-  auto* r = (ada::result<ada::url_aggregator>*)result;
-  delete r;
+  delete static_cast<ada::result<ada::url_aggregator>*>(result);
 }
 
 ada_url ada_copy(ada_url input) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(input);
-  return new ada::result<ada::url_aggregator>(r);
+  return new ada::result<ada::url_aggregator>(get_instance(input));
 }
 
 bool ada_is_valid(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  return r.has_value();
+  return get_instance(result).has_value();
 }
 
 // caller must free the result with ada_free_owned_string
 ada_owned_string ada_get_origin(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  ada_owned_string owned{};
-  if (!r) {
-    owned.data = nullptr;
-    owned.length = 0;
-    return owned;
+  auto* url = get_valid_url(result);
+  if (!url) {
+    return ada_owned_string{nullptr, 0};
   }
-  std::string out = r->get_origin();
-  owned.length = out.size();
-  // +1 for a trailing NUL. length does not include it. (#1307)
-  owned.data = new char[owned.length + 1];
-  memcpy((void*)owned.data, out.data(), owned.length);
-  const_cast<char*>(owned.data)[owned.length] = '\0';
-  return owned;
+  return make_owned_string(url->get_origin());
 }
 
 void ada_free_owned_string(ada_owned_string owned) noexcept {
@@ -133,178 +220,95 @@ void ada_free_owned_string(ada_owned_string owned) noexcept {
 }
 
 ada_string ada_get_href(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_href();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_href>(result);
 }
 
 ada_string ada_get_username(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_username();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_username>(result);
 }
 
 ada_string ada_get_password(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_password();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_password>(result);
 }
 
 ada_string ada_get_port(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_port();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_port>(result);
 }
 
 ada_string ada_get_hash(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_hash();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_hash>(result);
 }
 
 ada_string ada_get_host(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_host();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_host>(result);
 }
 
 ada_string ada_get_hostname(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_hostname();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_hostname>(result);
 }
 
 ada_string ada_get_pathname(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_pathname();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_pathname>(result);
 }
 
 ada_string ada_get_search(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_search();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_search>(result);
 }
 
 ada_string ada_get_protocol(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  std::string_view out = r->get_protocol();
-  return ada_string_create(out.data(), out.length());
+  return get_url_string<&ada::url_aggregator::get_protocol>(result);
 }
 
 uint8_t ada_get_host_type(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return 0;
-  }
-  return r->host_type;
+  auto* url = get_valid_url(result);
+  return url ? url->host_type : 0;
 }
 
 uint8_t ada_get_scheme_type(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return 0;
-  }
-  return r->type;
+  auto* url = get_valid_url(result);
+  return url ? url->type : 0;
 }
 
 bool ada_set_href(ada_url result, const char* input, size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_href(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_href>(result, input, length);
 }
 
 bool ada_set_host(ada_url result, const char* input, size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_host(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_host>(result, input, length);
 }
 
 bool ada_set_hostname(ada_url result, const char* input,
                       size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_hostname(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_hostname>(result, input,
+                                                            length);
 }
 
 bool ada_set_protocol(ada_url result, const char* input,
                       size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_protocol(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_protocol>(result, input,
+                                                            length);
 }
 
 bool ada_set_username(ada_url result, const char* input,
                       size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_username(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_username>(result, input,
+                                                            length);
 }
 
 bool ada_set_password(ada_url result, const char* input,
                       size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_password(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_password>(result, input,
+                                                            length);
 }
 
 bool ada_set_port(ada_url result, const char* input, size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_port(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_port>(result, input, length);
 }
 
 bool ada_set_pathname(ada_url result, const char* input,
                       size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->set_pathname(std::string_view(input, length));
+  return set_url_string<&ada::url_aggregator::set_pathname>(result, input,
+                                                            length);
 }
 
 /**
@@ -315,9 +319,8 @@ bool ada_set_pathname(ada_url result, const char* input,
  * `ada_clear_search` method.
  */
 void ada_set_search(ada_url result, const char* input, size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (r) {
-    r->set_search(std::string_view(input, length));
+  if (auto* url = get_valid_url(result)) {
+    url->set_search(std::string_view(input, length));
   }
 }
 
@@ -329,16 +332,14 @@ void ada_set_search(ada_url result, const char* input, size_t length) noexcept {
  * `ada_clear_hash` method.
  */
 void ada_set_hash(ada_url result, const char* input, size_t length) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (r) {
-    r->set_hash(std::string_view(input, length));
+  if (auto* url = get_valid_url(result)) {
+    url->set_hash(std::string_view(input, length));
   }
 }
 
 void ada_clear_port(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (r) {
-    r->clear_port();
+  if (auto* url = get_valid_url(result)) {
+    url->clear_port();
   }
 }
 
@@ -349,9 +350,8 @@ void ada_clear_port(ada_url result) noexcept {
  * removal of the hash attribute, even if it has a value of `#`.
  */
 void ada_clear_hash(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (r) {
-    r->clear_hash();
+  if (auto* url = get_valid_url(result)) {
+    url->clear_hash();
   }
 }
 
@@ -362,112 +362,65 @@ void ada_clear_hash(ada_url result) noexcept {
  * removal of the search attribute, even if it has a value of `?`.
  */
 void ada_clear_search(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (r) {
-    r->clear_search();
+  if (auto* url = get_valid_url(result)) {
+    url->clear_search();
   }
 }
 
 bool ada_has_credentials(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_credentials();
+  return check_url_flag<&ada::url_aggregator::has_credentials>(result);
 }
 
 bool ada_has_empty_hostname(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_empty_hostname();
+  return check_url_flag<&ada::url_aggregator::has_empty_hostname>(result);
 }
 
 bool ada_has_hostname(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_hostname();
+  return check_url_flag<&ada::url_aggregator::has_hostname>(result);
 }
 
 bool ada_has_non_empty_username(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_non_empty_username();
+  return check_url_flag<&ada::url_aggregator::has_non_empty_username>(result);
 }
 
 bool ada_has_non_empty_password(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_non_empty_password();
+  return check_url_flag<&ada::url_aggregator::has_non_empty_password>(result);
 }
 
 bool ada_has_port(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_port();
+  return check_url_flag<&ada::url_aggregator::has_port>(result);
 }
 
 bool ada_has_password(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_password();
+  return check_url_flag<&ada::url_aggregator::has_password>(result);
 }
 
 bool ada_has_hash(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_hash();
+  return check_url_flag<&ada::url_aggregator::has_hash>(result);
 }
 
 bool ada_has_search(ada_url result) noexcept {
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
-    return false;
-  }
-  return r->has_search();
+  return check_url_flag<&ada::url_aggregator::has_search>(result);
 }
 
 // returns a pointer to the internal url_aggregator::url_components
 const ada_url_components* ada_get_components(ada_url result) noexcept {
   static_assert(sizeof(ada_url_components) == sizeof(ada::url_components));
-  ada::result<ada::url_aggregator>& r = get_instance(result);
-  if (!r) {
+  auto* url = get_valid_url(result);
+  if (!url) {
     return nullptr;
   }
-  return reinterpret_cast<const ada_url_components*>(&r->get_components());
+  return reinterpret_cast<const ada_url_components*>(&url->get_components());
 }
 
 ada_owned_string ada_idna_to_unicode(const char* input, size_t length) {
-  std::string out = ada::idna::to_unicode(std::string_view(input, length));
-  ada_owned_string owned{};
-  owned.length = out.length();
-  owned.data = new char[owned.length + 1];
-  memcpy((void*)owned.data, out.data(), owned.length);
-  const_cast<char*>(owned.data)[owned.length] = '\0';
-  return owned;
+  return make_owned_string(
+      ada::idna::to_unicode(std::string_view(input, length)));
 }
 
 ada_owned_string ada_idna_to_ascii(const char* input, size_t length) {
-  std::string out = ada::idna::to_ascii(std::string_view(input, length));
-  ada_owned_string owned{};
-  owned.length = out.size();
-  owned.data = new char[owned.length + 1];
-  memcpy((void*)owned.data, out.data(), owned.length);
-  const_cast<char*>(owned.data)[owned.length] = '\0';
-  return owned;
+  return make_owned_string(
+      ada::idna::to_ascii(std::string_view(input, length)));
 }
 
 ada_url_search_params ada_parse_search_params(const char* input,
@@ -477,289 +430,191 @@ ada_url_search_params ada_parse_search_params(const char* input,
 }
 
 void ada_free_search_params(ada_url_search_params result) {
-  auto* r = (ada::result<ada::url_search_params>*)result;
-  delete r;
+  delete static_cast<ada::result<ada::url_search_params>*>(result);
 }
 
 ada_owned_string ada_search_params_to_string(ada_url_search_params result) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) return ada_owned_string{nullptr, 0};
-  std::string out = r->to_string();
-  ada_owned_string owned{};
-  owned.length = out.size();
-  owned.data = new char[owned.length + 1];
-  memcpy((void*)owned.data, out.data(), owned.length);
-  const_cast<char*>(owned.data)[owned.length] = '\0';
-  return owned;
+  auto* params = get_valid_search_params(result);
+  if (!params) {
+    return ada_owned_string{nullptr, 0};
+  }
+  return make_owned_string(params->to_string());
 }
 
 size_t ada_search_params_size(ada_url_search_params result) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
-    return 0;
-  }
-  return r->size();
+  auto* params = get_valid_search_params(result);
+  return params ? params->size() : 0;
 }
 
 void ada_search_params_sort(ada_url_search_params result) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (r) {
-    r->sort();
+  if (auto* params = get_valid_search_params(result)) {
+    params->sort();
   }
 }
 
 void ada_search_params_reset(ada_url_search_params result, const char* input,
                              size_t length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (r) {
-    r->reset(std::string_view(input, length));
+  if (auto* params = get_valid_search_params(result)) {
+    params->reset(std::string_view(input, length));
   }
 }
 
 void ada_search_params_append(ada_url_search_params result, const char* key,
                               size_t key_length, const char* value,
                               size_t value_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (r) {
-    r->append(std::string_view(key, key_length),
-              std::string_view(value, value_length));
+  if (auto* params = get_valid_search_params(result)) {
+    params->append(std::string_view(key, key_length),
+                   std::string_view(value, value_length));
   }
 }
 
 void ada_search_params_set(ada_url_search_params result, const char* key,
                            size_t key_length, const char* value,
                            size_t value_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (r) {
-    r->set(std::string_view(key, key_length),
-           std::string_view(value, value_length));
+  if (auto* params = get_valid_search_params(result)) {
+    params->set(std::string_view(key, key_length),
+                std::string_view(value, value_length));
   }
 }
 
 void ada_search_params_remove(ada_url_search_params result, const char* key,
                               size_t key_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (r) {
-    r->remove(std::string_view(key, key_length));
+  if (auto* params = get_valid_search_params(result)) {
+    params->remove(std::string_view(key, key_length));
   }
 }
 
 void ada_search_params_remove_value(ada_url_search_params result,
                                     const char* key, size_t key_length,
                                     const char* value, size_t value_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (r) {
-    r->remove(std::string_view(key, key_length),
-              std::string_view(value, value_length));
+  if (auto* params = get_valid_search_params(result)) {
+    params->remove(std::string_view(key, key_length),
+                   std::string_view(value, value_length));
   }
 }
 
 bool ada_search_params_has(ada_url_search_params result, const char* key,
                            size_t key_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
-    return false;
-  }
-  return r->has(std::string_view(key, key_length));
+  auto* params = get_valid_search_params(result);
+  return params && params->has(std::string_view(key, key_length));
 }
 
 bool ada_search_params_has_value(ada_url_search_params result, const char* key,
                                  size_t key_length, const char* value,
                                  size_t value_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
-    return false;
-  }
-  return r->has(std::string_view(key, key_length),
-                std::string_view(value, value_length));
+  auto* params = get_valid_search_params(result);
+  return params && params->has(std::string_view(key, key_length),
+                               std::string_view(value, value_length));
 }
 
 ada_string ada_search_params_get(ada_url_search_params result, const char* key,
                                  size_t key_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
+  auto* params = get_valid_search_params(result);
+  if (!params) {
     return ada_string_create(nullptr, 0);
   }
-  auto found = r->get(std::string_view(key, key_length));
+  auto found = params->get(std::string_view(key, key_length));
   if (!found.has_value()) {
     return ada_string_create(nullptr, 0);
   }
-  return ada_string_create(found->data(), found->length());
+  return to_ada_string(*found);
 }
 
 ada_strings ada_search_params_get_all(ada_url_search_params result,
                                       const char* key, size_t key_length) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
+  auto* params = get_valid_search_params(result);
+  if (!params) {
     return new ada::result<std::vector<std::string>>(
         std::vector<std::string>());
   }
   return new ada::result<std::vector<std::string>>(
-      r->get_all(std::string_view(key, key_length)));
+      params->get_all(std::string_view(key, key_length)));
 }
-
-// next() returns views into the iterator's params, so each C iterator owns a
-// copy that outlives ada_free_search_params and later mutations.
-struct ada_c_search_params_keys_iter {
-  ada::url_search_params params{};
-  ada::url_search_params_keys_iter iter = params.get_keys();
-};
-
-struct ada_c_search_params_values_iter {
-  ada::url_search_params params{};
-  ada::url_search_params_values_iter iter = params.get_values();
-};
-
-struct ada_c_search_params_entries_iter {
-  ada::url_search_params params{};
-  ada::url_search_params_entries_iter iter = params.get_entries();
-};
 
 ada_url_search_params_keys_iter ada_search_params_get_keys(
     ada_url_search_params result) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
-    return new ada_c_search_params_keys_iter{};
-  }
-  return new ada_c_search_params_keys_iter{*r};
+  return make_search_params_iter<ada_c_search_params_keys_iter>(result);
 }
 
 ada_url_search_params_values_iter ada_search_params_get_values(
     ada_url_search_params result) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
-    return new ada_c_search_params_values_iter{};
-  }
-  return new ada_c_search_params_values_iter{*r};
+  return make_search_params_iter<ada_c_search_params_values_iter>(result);
 }
 
 ada_url_search_params_entries_iter ada_search_params_get_entries(
     ada_url_search_params result) {
-  ada::result<ada::url_search_params>& r =
-      *(ada::result<ada::url_search_params>*)result;
-  if (!r) {
-    return new ada_c_search_params_entries_iter{};
-  }
-  return new ada_c_search_params_entries_iter{*r};
+  return make_search_params_iter<ada_c_search_params_entries_iter>(result);
 }
 
 void ada_free_strings(ada_strings result) {
-  auto* r = (ada::result<std::vector<std::string>>*)result;
-  delete r;
+  delete static_cast<ada::result<std::vector<std::string>>*>(result);
 }
 
 size_t ada_strings_size(ada_strings result) {
-  auto* r = (ada::result<std::vector<std::string>>*)result;
-  if (!r) {
-    return 0;
-  }
-  return (*r)->size();
+  auto* r = static_cast<ada::result<std::vector<std::string>>*>(result);
+  return r ? (*r)->size() : 0;
 }
 
 ada_string ada_strings_get(ada_strings result, size_t index) {
-  auto* r = (ada::result<std::vector<std::string>>*)result;
+  auto* r = static_cast<ada::result<std::vector<std::string>>*>(result);
   if (!r || index >= (*r)->size()) {
     return ada_string_create(nullptr, 0);
   }
-  std::string_view view = (*r)->at(index);
-  return ada_string_create(view.data(), view.length());
+  return to_ada_string((*r)->at(index));
 }
 
 void ada_free_search_params_keys_iter(ada_url_search_params_keys_iter result) {
-  auto* r = (ada_c_search_params_keys_iter*)result;
-  delete r;
+  delete static_cast<ada_c_search_params_keys_iter*>(result);
 }
 
 ada_string ada_search_params_keys_iter_next(
     ada_url_search_params_keys_iter result) {
-  auto* r = (ada_c_search_params_keys_iter*)result;
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  auto next = r->iter.next();
-  if (!next.has_value()) {
-    return ada_string_create(nullptr, 0);
-  }
-  return ada_string_create(next->data(), next->length());
+  return search_params_string_iter_next<ada_c_search_params_keys_iter>(result);
 }
 
 bool ada_search_params_keys_iter_has_next(
     ada_url_search_params_keys_iter result) {
-  auto* r = (ada_c_search_params_keys_iter*)result;
-  if (!r) {
-    return false;
-  }
-  return r->iter.has_next();
+  return search_params_iter_has_next<ada_c_search_params_keys_iter>(result);
 }
 
 void ada_free_search_params_values_iter(
     ada_url_search_params_values_iter result) {
-  auto* r = (ada_c_search_params_values_iter*)result;
-  delete r;
+  delete static_cast<ada_c_search_params_values_iter*>(result);
 }
 
 ada_string ada_search_params_values_iter_next(
     ada_url_search_params_values_iter result) {
-  auto* r = (ada_c_search_params_values_iter*)result;
-  if (!r) {
-    return ada_string_create(nullptr, 0);
-  }
-  auto next = r->iter.next();
-  if (!next.has_value()) {
-    return ada_string_create(nullptr, 0);
-  }
-  return ada_string_create(next->data(), next->length());
+  return search_params_string_iter_next<ada_c_search_params_values_iter>(
+      result);
 }
 
 bool ada_search_params_values_iter_has_next(
     ada_url_search_params_values_iter result) {
-  auto* r = (ada_c_search_params_values_iter*)result;
-  if (!r) {
-    return false;
-  }
-  return r->iter.has_next();
+  return search_params_iter_has_next<ada_c_search_params_values_iter>(result);
 }
 
 void ada_free_search_params_entries_iter(
     ada_url_search_params_entries_iter result) {
-  auto* r = (ada_c_search_params_entries_iter*)result;
-  delete r;
+  delete static_cast<ada_c_search_params_entries_iter*>(result);
 }
 
 ada_string_pair ada_search_params_entries_iter_next(
     ada_url_search_params_entries_iter result) {
-  auto* r = (ada_c_search_params_entries_iter*)result;
-  if (!r) return {ada_string_create(nullptr, 0), ada_string_create(nullptr, 0)};
+  auto* r = static_cast<ada_c_search_params_entries_iter*>(result);
+  if (!r) {
+    return {ada_string_create(nullptr, 0), ada_string_create(nullptr, 0)};
+  }
   auto next = r->iter.next();
   if (!next.has_value()) {
     return {ada_string_create(nullptr, 0), ada_string_create(nullptr, 0)};
   }
-  return ada_string_pair{
-      ada_string_create(next->first.data(), next->first.length()),
-      ada_string_create(next->second.data(), next->second.length())};
+  return ada_string_pair{to_ada_string(next->first),
+                         to_ada_string(next->second)};
 }
 
 bool ada_search_params_entries_iter_has_next(
     ada_url_search_params_entries_iter result) {
-  auto* r = (ada_c_search_params_entries_iter*)result;
-  if (!r) {
-    return false;
-  }
-  return r->iter.has_next();
+  return search_params_iter_has_next<ada_c_search_params_entries_iter>(result);
 }
 
 void ada_set_max_input_length(uint32_t length) noexcept {
