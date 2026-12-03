@@ -972,23 +972,21 @@ bool path_has_dot_segment(std::string_view path) noexcept {
   if (path.empty()) {
     return false;
   }
+  auto is_dot_segment_after = [&](size_t after) noexcept {
+    return after == path.size() || path[after] == '/' ||
+           (after < path.size() && path[after] == '.' &&
+            (after + 1 == path.size() || path[after + 1] == '/'));
+  };
   // "." / ".." at the start, with or without a leading '/'.
   const size_t i = (path[0] == '/') ? 1 : 0;
-  if (i < path.size() && path[i] == '.') {
-    const size_t after = i + 1;
-    if (after == path.size() || path[after] == '/' ||
-        (after < path.size() && path[after] == '.' &&
-         (after + 1 == path.size() || path[after + 1] == '/'))) {
-      return true;
-    }
+  if (i < path.size() && path[i] == '.' && is_dot_segment_after(i + 1)) {
+    return true;
   }
   static constexpr std::string_view slash_dot{"/.", 2};
   size_t p = i;
   while ((p = path.find(slash_dot, p)) != std::string_view::npos) {
     const size_t after = p + 2;
-    if (after == path.size() || path[after] == '/' ||
-        (after < path.size() && path[after] == '.' &&
-         (after + 1 == path.size() || path[after + 1] == '/'))) {
+    if (is_dot_segment_after(after)) {
       return true;
     }
     p = after;
@@ -996,13 +994,13 @@ bool path_has_dot_segment(std::string_view path) noexcept {
   return false;
 }
 
-}  // namespace
-
-template <class result_type>
-ada_never_inline bool finish_simple_absolute_with_port(
-    std::string_view input, result_type& out, ada::scheme::type scheme_type,
+template <bool has_port, class result_type, class ApplyTailFn>
+ada_really_inline bool finish_simple_absolute_body(
+    std::string_view input, result_type& out, std::string* agg_buffer,
+    url_components* agg_components, ada::scheme::type scheme_type,
     uint32_t protocol_end, size_t host_start, size_t host_end, size_t host_len,
-    bool has_upper) {
+    bool has_upper, size_t authority_end, uint32_t parsed_port,
+    ApplyTailFn&& apply_non_simple_tail) {
   constexpr bool is_ada_url = std::is_same_v<result_type, ada::url>;
   constexpr bool is_aggregator =
       std::is_same_v<result_type, ada::url_aggregator>;
@@ -1010,26 +1008,6 @@ ada_never_inline bool finish_simple_absolute_with_port(
 
   const size_t len = input.size();
   const auto* b = reinterpret_cast<const uint8_t*>(input.data());
-  size_t p = host_end + 1;
-  uint32_t port_value = 0;
-  bool any_digit = false;
-  while (p < len && b[p] >= '0' && b[p] <= '9') {
-    any_digit = true;
-    port_value = port_value * 10 + static_cast<uint32_t>(b[p] - '0');
-    if (port_value > 65535) [[unlikely]] {
-      return false;
-    }
-    ++p;
-  }
-  if (p < len && b[p] != '/' && b[p] != '?' && b[p] != '#') [[unlikely]] {
-    return false;
-  }
-  uint32_t parsed_port = url_components::omitted;
-  const uint16_t default_port = ada::scheme::get_special_port(scheme_type);
-  if (any_digit && port_value != default_port) {
-    parsed_port = port_value;
-  }
-  const size_t authority_end = p;
 
   size_t i = authority_end;
   size_t path_start = host_end;
@@ -1059,21 +1037,13 @@ ada_never_inline bool finish_simple_absolute_with_port(
         goto scan_hash;
       }
       rest_simple = false;
-      for (; i < len; ++i) {
-        if (b[i] == '?') {
-          path_end = i;
-          query_start = i;
-          ++i;
-          goto scan_query_boundary;
-        }
-        if (b[i] == '#') {
-          path_end = i;
-          hash_start = i;
-          ++i;
-          goto after_rest;
-        }
+      hash_start = input.find('#', i);
+      query_start = input.substr(0, hash_start).find('?', i);
+      if (query_start != std::string_view::npos) {
+        path_end = query_start;
+      } else {
+        path_end = hash_start != std::string_view::npos ? hash_start : len;
       }
-      path_end = i;
       goto after_rest;
     }
     path_end = i;
@@ -1097,17 +1067,7 @@ scan_query:
       goto scan_hash;
     }
     rest_simple = false;
-    goto scan_query_boundary;
-  }
-  goto after_rest;
-
-scan_query_boundary:
-  for (; i < len; ++i) {
-    if (b[i] == '#') {
-      hash_start = i;
-      ++i;
-      goto after_rest;
-    }
+    hash_start = input.find('#', i);
   }
   goto after_rest;
 
@@ -1141,114 +1101,158 @@ after_rest:
   out.has_opaque_path = false;
   out.host_type = DEFAULT;
 
-  const uint32_t port_bytes = (parsed_port != url_components::omitted)
-                                  ? (1 + port_decimal_digit_count(parsed_port))
-                                  : 0;
-
   if (!rest_simple) {
+    // Host is a plain domain. Finish path/query/hash with the regular helpers
+    // so percent-encoding and dot segments do not re-parse the authority.
     const std::string_view path_view =
         has_path
             ? std::string_view(input.data() + path_start, path_end - path_start)
             : std::string_view{};
-    auto apply_query_and_hash = [&]() {
-      if (query_start != std::string_view::npos) {
-        const size_t q_end =
-            (hash_start != std::string_view::npos) ? hash_start : len;
-        out.update_base_search(std::string_view(input.data() + query_start + 1,
-                                                q_end - query_start - 1),
-                               character_sets::SPECIAL_QUERY_PERCENT_ENCODE);
-      }
-      if (hash_start != std::string_view::npos) {
-        out.update_unencoded_base_hash(std::string_view(
-            input.data() + hash_start + 1, len - hash_start - 1));
-      }
-    };
     if constexpr (is_aggregator) {
-      out.buffer.assign(input.substr(0, host_end));
-      if (parsed_port != url_components::omitted) {
-        append_canonical_port(out.buffer, parsed_port);
+      auto& buffer = *agg_buffer;
+      auto& components = *agg_components;
+      buffer.assign(input.substr(0, host_end));
+      if constexpr (has_port) {
+        if (parsed_port != url_components::omitted) {
+          append_canonical_port(buffer, parsed_port);
+        }
       }
       if (has_upper) {
-        unicode::to_lower_ascii(out.buffer.data() + host_start, host_len);
+        unicode::to_lower_ascii(buffer.data() + host_start, host_len);
       }
-      out.components.protocol_end = protocol_end;
-      out.components.username_end = protocol_end + 2;
-      out.components.host_start = protocol_end + 2;
-      out.components.host_end = static_cast<uint32_t>(host_end);
-      out.components.port = parsed_port;
-      out.components.pathname_start = static_cast<uint32_t>(out.buffer.size());
-      out.components.search_start = url_components::omitted;
-      out.components.hash_start = url_components::omitted;
-      out.parse_path(path_view);
-      apply_query_and_hash();
+      components.protocol_end = protocol_end;
+      components.username_end = protocol_end + 2;
+      components.host_start = protocol_end + 2;
+      components.host_end = static_cast<uint32_t>(host_end);
+      components.port = parsed_port;
+      components.pathname_start = has_port
+                                      ? static_cast<uint32_t>(buffer.size())
+                                      : static_cast<uint32_t>(host_end);
+      components.search_start = url_components::omitted;
+      components.hash_start = url_components::omitted;
+      apply_non_simple_tail(path_view, query_start, hash_start);
     } else {
       std::string host_str(input.substr(host_start, host_len));
       if (has_upper) {
         unicode::to_lower_ascii(host_str.data(), host_str.size());
       }
       out.host = std::move(host_str);
-      if (parsed_port != url_components::omitted) {
-        out.port = static_cast<uint16_t>(parsed_port);
+      if constexpr (has_port) {
+        if (parsed_port != url_components::omitted) {
+          out.port = static_cast<uint16_t>(parsed_port);
+        }
       }
-      out.parse_path(path_view);
-      apply_query_and_hash();
+      apply_non_simple_tail(path_view, query_start, hash_start);
     }
     return true;
   }
 
   const bool insert_slash = !has_path;
   if constexpr (is_aggregator) {
-    const size_t out_len =
-        host_end + port_bytes + (insert_slash ? 1 : 0) + (len - authority_end);
-    const bool omit_port_bytes = parsed_port == url_components::omitted;
-    if (out_len == len && !insert_slash && !omit_port_bytes) {
-      out.buffer.assign(input);
+    auto& buffer = *agg_buffer;
+    auto& components = *agg_components;
+    if constexpr (has_port) {
+      const uint32_t port_bytes =
+          (parsed_port != url_components::omitted)
+              ? (1 + port_decimal_digit_count(parsed_port))
+              : 0;
+      const size_t out_len = host_end + port_bytes + (insert_slash ? 1 : 0) +
+                             (len - authority_end);
+      const bool omit_port_bytes = parsed_port == url_components::omitted;
+      if (out_len == len && !insert_slash && !omit_port_bytes) {
+        buffer.assign(input);
+      } else {
+        buffer.clear();
+        buffer.reserve(out_len);
+        buffer.append(input.substr(0, host_end));
+        if (parsed_port != url_components::omitted) {
+          append_canonical_port(buffer, parsed_port);
+        }
+        if (insert_slash) {
+          buffer.push_back('/');
+        }
+        if (authority_end < len) {
+          buffer.append(input.substr(authority_end));
+        }
+      }
+      if (has_upper) {
+        unicode::to_lower_ascii(buffer.data() + host_start, host_len);
+      }
+      const uint32_t pathname_start =
+          static_cast<uint32_t>(host_end) + port_bytes;
+      const int32_t tail_delta = static_cast<int32_t>(pathname_start) +
+                                 (insert_slash ? 1 : 0) -
+                                 static_cast<int32_t>(authority_end);
+      components.protocol_end = protocol_end;
+      components.username_end = protocol_end + 2;
+      components.host_start = protocol_end + 2;
+      components.host_end = static_cast<uint32_t>(host_end);
+      components.port = parsed_port;
+      components.pathname_start = pathname_start;
+      components.search_start =
+          (query_start != std::string_view::npos)
+              ? static_cast<uint32_t>(static_cast<int32_t>(query_start) +
+                                      tail_delta)
+              : url_components::omitted;
+      components.hash_start =
+          (hash_start != std::string_view::npos)
+              ? static_cast<uint32_t>(static_cast<int32_t>(hash_start) +
+                                      tail_delta)
+              : url_components::omitted;
     } else {
-      out.buffer.clear();
-      out.buffer.reserve(out_len);
-      out.buffer.append(input.substr(0, host_end));
-      if (parsed_port != url_components::omitted) {
-        append_canonical_port(out.buffer, parsed_port);
+      if (!insert_slash) {
+        // assign copies once. resize()+memcpy would value-init then overwrite.
+        buffer.assign(input);
+        if (has_upper) {
+          unicode::to_lower_ascii(buffer.data() + host_start, host_len);
+        }
+        components.protocol_end = protocol_end;
+        components.username_end = protocol_end + 2;
+        components.host_start = protocol_end + 2;
+        components.host_end = static_cast<uint32_t>(host_end);
+        components.port = url_components::omitted;
+        components.pathname_start = static_cast<uint32_t>(path_start);
+        components.search_start = (query_start != std::string_view::npos)
+                                      ? static_cast<uint32_t>(query_start)
+                                      : url_components::omitted;
+        components.hash_start = (hash_start != std::string_view::npos)
+                                    ? static_cast<uint32_t>(hash_start)
+                                    : url_components::omitted;
+        return true;
       }
-      if (insert_slash) {
-        out.buffer.push_back('/');
+      buffer.clear();
+      buffer.reserve(len + 1);
+      buffer.append(input.substr(0, host_end));
+      buffer.push_back('/');
+      if (host_end < len) {
+        buffer.append(input.substr(host_end));
       }
-      if (authority_end < len) {
-        out.buffer.append(input.substr(authority_end));
+      if (has_upper) {
+        unicode::to_lower_ascii(buffer.data() + host_start, host_len);
       }
+      components.protocol_end = protocol_end;
+      components.username_end = protocol_end + 2;
+      components.host_start = protocol_end + 2;
+      components.host_end = static_cast<uint32_t>(host_end);
+      components.port = url_components::omitted;
+      components.pathname_start = static_cast<uint32_t>(host_end);
+      components.search_start = (query_start != std::string_view::npos)
+                                    ? static_cast<uint32_t>(query_start + 1)
+                                    : url_components::omitted;
+      components.hash_start = (hash_start != std::string_view::npos)
+                                  ? static_cast<uint32_t>(hash_start + 1)
+                                  : url_components::omitted;
     }
-    if (has_upper) {
-      unicode::to_lower_ascii(out.buffer.data() + host_start, host_len);
-    }
-    const uint32_t pathname_start =
-        static_cast<uint32_t>(host_end) + port_bytes;
-    const int32_t tail_delta = static_cast<int32_t>(pathname_start) +
-                               (insert_slash ? 1 : 0) -
-                               static_cast<int32_t>(authority_end);
-    out.components.protocol_end = protocol_end;
-    out.components.username_end = protocol_end + 2;
-    out.components.host_start = protocol_end + 2;
-    out.components.host_end = static_cast<uint32_t>(host_end);
-    out.components.port = parsed_port;
-    out.components.pathname_start = pathname_start;
-    out.components.search_start =
-        (query_start != std::string_view::npos)
-            ? static_cast<uint32_t>(static_cast<int32_t>(query_start) +
-                                    tail_delta)
-            : url_components::omitted;
-    out.components.hash_start =
-        (hash_start != std::string_view::npos)
-            ? static_cast<uint32_t>(static_cast<int32_t>(hash_start) +
-                                    tail_delta)
-            : url_components::omitted;
   } else {
     std::string host_str(input.substr(host_start, host_len));
     if (has_upper) {
       unicode::to_lower_ascii(host_str.data(), host_str.size());
     }
     out.host = std::move(host_str);
-    if (parsed_port != url_components::omitted) {
-      out.port = static_cast<uint16_t>(parsed_port);
+    if constexpr (has_port) {
+      if (parsed_port != url_components::omitted) {
+        out.port = static_cast<uint16_t>(parsed_port);
+      }
     }
     if (insert_slash) {
       out.path = "/";
@@ -1268,6 +1272,60 @@ after_rest:
   return true;
 }
 
+}  // namespace
+
+template <class result_type>
+ada_never_inline bool finish_simple_absolute_with_port(
+    std::string_view input, result_type& out, ada::scheme::type scheme_type,
+    uint32_t protocol_end, size_t host_start, size_t host_end, size_t host_len,
+    bool has_upper) {
+  const size_t len = input.size();
+  const auto* b = reinterpret_cast<const uint8_t*>(input.data());
+  size_t p = host_end + 1;
+  uint32_t port_value = 0;
+  bool any_digit = false;
+  while (p < len && b[p] >= '0' && b[p] <= '9') {
+    any_digit = true;
+    port_value = port_value * 10 + static_cast<uint32_t>(b[p] - '0');
+    if (port_value > 65535) [[unlikely]] {
+      return false;
+    }
+    ++p;
+  }
+  if (p < len && b[p] != '/' && b[p] != '?' && b[p] != '#') [[unlikely]] {
+    return false;
+  }
+  uint32_t parsed_port = url_components::omitted;
+  const uint16_t default_port = ada::scheme::get_special_port(scheme_type);
+  if (any_digit && port_value != default_port) {
+    parsed_port = port_value;
+  }
+  std::string* agg_buffer = nullptr;
+  url_components* agg_components = nullptr;
+  if constexpr (std::is_same_v<result_type, ada::url_aggregator>) {
+    agg_buffer = &out.buffer;
+    agg_components = &out.components;
+  }
+  return finish_simple_absolute_body<true>(
+      input, out, agg_buffer, agg_components, scheme_type, protocol_end,
+      host_start, host_end, host_len, has_upper, p, parsed_port,
+      [&](std::string_view path_view, size_t query_start, size_t hash_start) {
+        out.parse_path(path_view);
+        if (query_start != std::string_view::npos) {
+          const size_t q_end =
+              (hash_start != std::string_view::npos) ? hash_start : len;
+          out.update_base_search(
+              std::string_view(input.data() + query_start + 1,
+                               q_end - query_start - 1),
+              character_sets::SPECIAL_QUERY_PERCENT_ENCODE);
+        }
+        if (hash_start != std::string_view::npos) {
+          out.update_unencoded_base_hash(std::string_view(
+              input.data() + hash_start + 1, len - hash_start - 1));
+        }
+      });
+}
+
 // Fast path for already-canonical special-scheme URLs of the shape
 // scheme://host[/path][?query][#fragment]. When the host is a plain domain
 // but the rest needs encoding or dot-segment normalization, the host is
@@ -1275,10 +1333,8 @@ after_rest:
 template <class result_type>
 ada_never_inline bool try_parse_simple_absolute(std::string_view input,
                                                 result_type& out) {
-  constexpr bool is_ada_url = std::is_same_v<result_type, ada::url>;
-  constexpr bool is_aggregator =
-      std::is_same_v<result_type, ada::url_aggregator>;
-  static_assert(is_ada_url || is_aggregator);
+  static_assert(std::is_same_v<result_type, ada::url> ||
+                std::is_same_v<result_type, ada::url_aggregator>);
 
   const size_t len = input.size();
   // Shortest accepted form is "ws://x" (6).
@@ -1432,216 +1488,31 @@ ada_never_inline bool try_parse_simple_absolute(std::string_view input,
                                             host_len, has_upper);
   }
 
-  size_t i = host_end;
-  size_t path_start = host_end;
-  size_t path_end = host_end;
-  size_t query_start = std::string_view::npos;
-  size_t hash_start = std::string_view::npos;
-  bool has_path = false;
-  bool maybe_dot_segment = false;
-  bool rest_simple = true;
-
-  if (i < len && b[i] == '/') {
-    has_path = true;
-    path_start = i;
-    ++i;
-    scan_path_run(b, i, len, maybe_dot_segment);
-    if (i < len) {
-      const uint8_t cls = k_path[b[i]];
-      if (cls == 1) {
-        path_end = i;
-        if (b[i] == '?') {
-          query_start = i;
-          ++i;
-          goto scan_query;
+  std::string* agg_buffer = nullptr;
+  url_components* agg_components = nullptr;
+  if constexpr (std::is_same_v<result_type, ada::url_aggregator>) {
+    agg_buffer = &out.buffer;
+    agg_components = &out.components;
+  }
+  return finish_simple_absolute_body<false>(
+      input, out, agg_buffer, agg_components, scheme_type, protocol_end,
+      host_start, host_end, host_len, has_upper, host_end,
+      url_components::omitted,
+      [&](std::string_view path_view, size_t query_start, size_t hash_start) {
+        out.parse_path(path_view);
+        if (query_start != std::string_view::npos) {
+          const size_t q_end =
+              (hash_start != std::string_view::npos) ? hash_start : len;
+          out.update_base_search(
+              std::string_view(input.data() + query_start + 1,
+                               q_end - query_start - 1),
+              character_sets::SPECIAL_QUERY_PERCENT_ENCODE);
         }
-        hash_start = i;
-        ++i;
-        goto scan_hash;
-      }
-      rest_simple = false;
-      hash_start = input.find('#', i);
-      query_start = input.substr(0, hash_start).find('?', i);
-      if (query_start != std::string_view::npos) {
-        path_end = query_start;
-      } else {
-        path_end = hash_start != std::string_view::npos ? hash_start : len;
-      }
-      goto after_rest;
-    }
-    path_end = i;
-  } else if (i < len && b[i] == '?') {
-    query_start = i;
-    ++i;
-    goto scan_query;
-  } else if (i < len && b[i] == '#') {
-    hash_start = i;
-    ++i;
-    goto scan_hash;
-  }
-  goto after_rest;
-
-scan_query:
-  scan_query_run(b, i, len);
-  if (i < len) {
-    if (b[i] == '#') {
-      hash_start = i;
-      ++i;
-      goto scan_hash;
-    }
-    rest_simple = false;
-    goto scan_query_boundary;
-  }
-  goto after_rest;
-
-scan_query_boundary:
-  hash_start = input.find('#', i);
-  goto after_rest;
-
-scan_hash:
-  scan_hash_run(b, i, len);
-  if (i < len) {
-    rest_simple = false;
-  }
-
-after_rest:
-  if (rest_simple && maybe_dot_segment) {
-    const std::string_view path_body(input.data() + path_start,
-                                     path_end - path_start);
-    if (path_has_dot_segment(path_body)) {
-      rest_simple = false;
-    }
-  }
-
-  // The slow path removes ASCII tab/newline anywhere in the input and trims a
-  // trailing C0 control or space; this fast path does neither. A query or
-  // fragment reaching the helpers below would keep those bytes percent-encoded
-  // ("?a\nb" -> "?a%0Ab", "#f " -> "#f%20") instead of stripped, so hand such
-  // inputs back to the slow path.
-  if (!rest_simple && (unicode::is_c0_control_or_space(input.back()) ||
-                       unicode::has_tabs_or_newline(input))) {
-    return false;
-  }
-
-  out.type = scheme_type;
-  out.is_valid = true;
-  out.has_opaque_path = false;
-  out.host_type = DEFAULT;
-
-  if (!rest_simple) {
-    // Host is a plain domain. Finish path/query/hash with
-    // the regular helpers
-    // so percent-encoding and dot segments do not re-parse the authority.
-    const std::string_view path_view =
-        has_path
-            ? std::string_view(input.data() + path_start, path_end - path_start)
-            : std::string_view{};
-    auto apply_query_and_hash = [&]() {
-      if (query_start != std::string_view::npos) {
-        const size_t q_end =
-            (hash_start != std::string_view::npos) ? hash_start : len;
-        out.update_base_search(std::string_view(input.data() + query_start + 1,
-                                                q_end - query_start - 1),
-                               character_sets::SPECIAL_QUERY_PERCENT_ENCODE);
-      }
-      if (hash_start != std::string_view::npos) {
-        out.update_unencoded_base_hash(std::string_view(
-            input.data() + hash_start + 1, len - hash_start - 1));
-      }
-    };
-    if constexpr (is_aggregator) {
-      out.buffer.assign(input.substr(0, host_end));
-      if (has_upper) {
-        unicode::to_lower_ascii(out.buffer.data() + host_start, host_len);
-      }
-      out.components.protocol_end = protocol_end;
-      out.components.username_end = protocol_end + 2;
-      out.components.host_start = protocol_end + 2;
-      out.components.host_end = static_cast<uint32_t>(host_end);
-      out.components.port = url_components::omitted;
-      out.components.pathname_start = static_cast<uint32_t>(host_end);
-      out.components.search_start = url_components::omitted;
-      out.components.hash_start = url_components::omitted;
-      out.parse_path(path_view);
-      apply_query_and_hash();
-    } else {
-      std::string host_str(input.substr(host_start, host_len));
-      if (has_upper) {
-        unicode::to_lower_ascii(host_str.data(), host_str.size());
-      }
-      out.host = std::move(host_str);
-      out.parse_path(path_view);
-      apply_query_and_hash();
-    }
-    return true;
-  }
-
-  const bool need_slash = !has_path;
-  if constexpr (is_aggregator) {
-    if (!need_slash) {
-      // assign copies once. resize()+memcpy would value-init then overwrite.
-      out.buffer.assign(input);
-      if (has_upper) {
-        unicode::to_lower_ascii(out.buffer.data() + host_start, host_len);
-      }
-      out.components.protocol_end = protocol_end;
-      out.components.username_end = protocol_end + 2;
-      out.components.host_start = protocol_end + 2;
-      out.components.host_end = static_cast<uint32_t>(host_end);
-      out.components.port = url_components::omitted;
-      out.components.pathname_start = static_cast<uint32_t>(path_start);
-      out.components.search_start = (query_start != std::string_view::npos)
-                                        ? static_cast<uint32_t>(query_start)
-                                        : url_components::omitted;
-      out.components.hash_start = (hash_start != std::string_view::npos)
-                                      ? static_cast<uint32_t>(hash_start)
-                                      : url_components::omitted;
-    } else {
-      out.buffer.clear();
-      out.buffer.reserve(len + 1);
-      out.buffer.append(input.substr(0, host_end));
-      out.buffer.push_back('/');
-      if (host_end < len) {
-        out.buffer.append(input.substr(host_end));
-      }
-      if (has_upper) {
-        unicode::to_lower_ascii(out.buffer.data() + host_start, host_len);
-      }
-      out.components.protocol_end = protocol_end;
-      out.components.username_end = protocol_end + 2;
-      out.components.host_start = protocol_end + 2;
-      out.components.host_end = static_cast<uint32_t>(host_end);
-      out.components.port = url_components::omitted;
-      out.components.pathname_start = static_cast<uint32_t>(host_end);
-      out.components.search_start = (query_start != std::string_view::npos)
-                                        ? static_cast<uint32_t>(query_start + 1)
-                                        : url_components::omitted;
-      out.components.hash_start = (hash_start != std::string_view::npos)
-                                      ? static_cast<uint32_t>(hash_start + 1)
-                                      : url_components::omitted;
-    }
-  } else {
-    std::string host_str(input.substr(host_start, host_len));
-    if (has_upper) {
-      unicode::to_lower_ascii(host_str.data(), host_str.size());
-    }
-    out.host = std::move(host_str);
-    if (need_slash) {
-      out.path = "/";
-    } else {
-      out.path.assign(input.data() + path_start, path_end - path_start);
-    }
-    if (query_start != std::string_view::npos) {
-      const size_t q_end =
-          (hash_start != std::string_view::npos) ? hash_start : len;
-      out.query.emplace(input.data() + query_start + 1,
-                        q_end - query_start - 1);
-    }
-    if (hash_start != std::string_view::npos) {
-      out.hash.emplace(input.data() + hash_start + 1, len - hash_start - 1);
-    }
-  }
-  return true;
+        if (hash_start != std::string_view::npos) {
+          out.update_unencoded_base_hash(std::string_view(
+              input.data() + hash_start + 1, len - hash_start - 1));
+        }
+      });
 }
 
 // Fast path for `/path`, path-relative (`foo`, `c/d?q`), `?query`, and
