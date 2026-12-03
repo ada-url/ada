@@ -1398,57 +1398,9 @@ void url_aggregator::delete_dash_dot() {
 
 inline void url_aggregator::consume_prepared_path(std::string_view input) {
   ada_log("url_aggregator::consume_prepared_path ", input);
-  /***
-   * This is largely duplicated code from helpers::parse_prepared_path, which is
-   * unfortunate. This particular function is nearly identical, except that it
-   * is a method on url_aggregator. The idea is that the trivial path (which is
-   * very common) merely appends to the buffer. This is the same trivial path as
-   * with helpers::parse_prepared_path, except that we have the additional check
-   * for is_at_path(). Otherwise, we grab a copy of the current path and we
-   * modify it, and then insert it back into the buffer.
-   */
   uint8_t accumulator = checkers::path_signature(input);
-  // Let us first detect a trivial case.
-  // If it is special, we check that we have no dot, no %,  no \ and no
-  // character needing percent encoding. Otherwise, we check that we have no %,
-  // no dot, and no character needing percent encoding.
-  constexpr uint8_t need_encoding = 1;
-  constexpr uint8_t backslash_char = 2;
-  constexpr uint8_t dot_char = 4;
-  constexpr uint8_t percent_char = 8;
-  bool special = type != ada::scheme::NOT_SPECIAL;
-  bool may_need_slow_file_handling = (type == ada::scheme::type::FILE &&
-                                      checkers::is_windows_drive_letter(input));
   bool trivial_path =
-      (special ? (accumulator == 0)
-               : ((accumulator & (need_encoding | dot_char | percent_char)) ==
-                  0)) &&
-      (!may_need_slow_file_handling);
-  if (accumulator == dot_char && !may_need_slow_file_handling) {
-    // '4' means that we have at least one dot, but nothing that requires
-    // percent encoding or decoding. The only part that is not trivial is
-    // that we may have single dots and double dots path segments.
-    // If we have such segments, then we either have a path that begins
-    // with '.' (easy to check), or we have the sequence './'.
-    // Note: input cannot be empty, it must at least contain one character ('.')
-    // Note: we know that '\' is not present.
-    if (input[0] != '.') {
-      size_t slashdot = 0;
-      bool dot_is_file = true;
-      for (;;) {
-        slashdot = input.find("/.", slashdot);
-        if (slashdot == std::string_view::npos) {  // common case
-          break;
-        } else {  // uncommon
-          // only three cases matter: /./, /.. or a final /
-          slashdot += 2;
-          dot_is_file &= !(slashdot == input.size() || input[slashdot] == '.' ||
-                           input[slashdot] == '/');
-        }
-      }
-      trivial_path = dot_is_file;
-    }
-  }
+      helpers::is_trivial_prepared_path(input, type, accumulator);
   if (trivial_path && is_at_path()) {
     ada_log("parse_path trivial");
     buffer += '/';
@@ -1456,118 +1408,13 @@ inline void url_aggregator::consume_prepared_path(std::string_view input) {
     return;
   }
   std::string path = std::string(get_pathname());
-  // We are going to need to look a bit at the path, but let us see if we can
-  // ignore percent encoding *and* backslashes *and* percent characters.
-  // Except for the trivial case, this is likely to capture 99% of paths out
-  // there.
-  bool fast_path =
-      (special &&
-       (accumulator & (need_encoding | backslash_char | percent_char)) == 0) &&
-      (type != ada::scheme::type::FILE);
-  if (fast_path) {
-    ada_log("parse_prepared_path fast");
-    // Here we don't need to worry about \ or percent encoding.
-    // We also do not have a file protocol. We might have dots, however,
-    // but dots must as appear as '.', and they cannot be encoded because
-    // the symbol '%' is not present.
-    size_t previous_location = 0;  // We start at 0.
-    do {
-      size_t new_location = input.find('/', previous_location);
-      // std::string_view path_view = input;
-      //  We process the last segment separately:
-      if (new_location == std::string_view::npos) {
-        std::string_view path_view = input.substr(previous_location);
-        if (path_view == "..") {  // The path ends with ..
-          // e.g., if you receive ".." with an empty path, you go to "/".
-          if (path.empty()) {
-            path = '/';
-            update_base_pathname(path);
-            return;
-          }
-          // Fast case where we have nothing to do:
-          if (path.back() == '/') {
-            update_base_pathname(path);
-            return;
-          }
-          // If you have the path "/joe/myfriend",
-          // then you delete 'myfriend'.
-          path.resize(path.rfind('/') + 1);
-          update_base_pathname(path);
-          return;
-        }
-        path += '/';
-        if (path_view != ".") {
-          path.append(path_view);
-        }
-        update_base_pathname(path);
-        return;
-      } else {
-        // This is a non-final segment.
-        std::string_view path_view =
-            input.substr(previous_location, new_location - previous_location);
-        previous_location = new_location + 1;
-        if (path_view == "..") {
-          size_t last_delimiter = path.rfind('/');
-          if (last_delimiter != std::string::npos) {
-            path.erase(last_delimiter);
-          }
-        } else if (path_view != ".") {
-          path += '/';
-          path.append(path_view);
-        }
-      }
-    } while (true);
+  if (trivial_path) {
+    ada_log("parse_path trivial");
+    path += '/';
+    path += input;
   } else {
-    ada_log("parse_path slow");
-    // we have reached the general case
-    bool needs_percent_encoding = (accumulator & 1);
-    do {
-      size_t location = (special && (accumulator & 2))
-                            ? input.find_first_of("/\\")
-                            : input.find('/');
-      std::string_view path_view = input;
-      if (location != std::string_view::npos) {
-        path_view.remove_suffix(path_view.size() - location);
-        input.remove_prefix(location + 1);
-      }
-      // Path encoding preserves dots and percent signs, so normalize first.
-      if (unicode::is_double_dot_path_segment(path_view)) {
-        helpers::shorten_path(path, type);
-        if (location == std::string_view::npos) {
-          path += '/';
-        }
-      } else if (unicode::is_single_dot_path_segment(path_view) &&
-                 (location == std::string_view::npos)) {
-        path += '/';
-      }
-      // Otherwise, if path_view is not a single-dot path segment, then:
-      else if (!unicode::is_single_dot_path_segment(path_view)) {
-        // If url's scheme is "file", url's path is empty, and path_view is a
-        // Windows drive letter, then replace the second code point in
-        // path_view with U+003A (:).
-        if (type == ada::scheme::type::FILE && path.empty() &&
-            path_view.size() == 2 &&
-            checkers::is_windows_drive_letter(path_view)) {
-          path += '/';
-          path += path_view[0];
-          path += ':';
-          path_view.remove_prefix(2);
-          path.append(path_view);
-        } else {
-          // Append encoded bytes directly to the pathname.
-          path += '/';
-          if (!needs_percent_encoding ||
-              !ada::unicode::percent_encode<true>(
-                  path_view, character_sets::PATH_PERCENT_ENCODE, path)) {
-            path.append(path_view);
-          }
-        }
-      }
-      if (location == std::string_view::npos) {
-        update_base_pathname(path);
-        return;
-      }
-    } while (true);
+    helpers::parse_non_trivial_prepared_path(input, type, accumulator, path);
   }
+  update_base_pathname(path);
 }
 }  // namespace ada
