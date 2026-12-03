@@ -52,7 +52,7 @@
 #if defined(ADA_REGULAR_VISUAL_STUDIO)
 
 #define ada_really_inline __forceinline
-#define ada_never_inline __declspec(noinline)
+#define ada_never_inline inline __declspec(noinline)
 
 #define ada_unused
 #define ada_warn_unused
