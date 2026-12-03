@@ -38,10 +38,6 @@ bool url::parse_ipv4(std::string_view input) {
   if (input.empty()) {
     return is_valid = false;
   }
-  std::string_view original_input = input;
-  if (original_input.back() == '.') {
-    original_input.remove_suffix(1);
-  }
   if (input.back() == '.') {
     input.remove_suffix(1);
     if (input.empty()) {
@@ -51,184 +47,27 @@ bool url::parse_ipv4(std::string_view input) {
 
   const uint64_t fast = checkers::try_parse_ipv4_fast(input);
   if (fast < checkers::ipv4_fast_fail) [[likely]] {
-    host = original_input;
+    host = input;
     host_type = IPV4;
     return true;
   }
 
-  const char* p = input.data();
-  const char* end = p + input.size();
   uint64_t ipv4 = 0;
-  int digit_count = 0;
-  int pure_decimal_count = 0;
-
-  for (; digit_count < 4 && p < end; ++digit_count) {
-    uint64_t segment = 0;
-    bool pure = false;
-    if (!detail::parse_ipv4_number(p, end, segment, pure)) {
-      return is_valid = false;
-    }
-    if (pure) {
-      ++pure_decimal_count;
-    }
-    if (p >= end) {
-      const unsigned shift = static_cast<unsigned>(32 - digit_count * 8);
-      if (segment >= (uint64_t{1} << shift)) {
-        return is_valid = false;
-      }
-      ipv4 = (ipv4 << shift) | segment;
-      host = (pure_decimal_count == 4) ? std::string(original_input)
-                                       : ada::serializers::ipv4(ipv4);
-      host_type = IPV4;
-      return true;
-    }
-    if (segment > 255 || *p != '.') {
-      return is_valid = false;
-    }
-    ipv4 = (ipv4 << 8) | segment;
-    ++p;
-  }
-  if (digit_count != 4 || p != end) {
+  bool is_pure_decimal = false;
+  if (!detail::parse_ipv4_slow(input, ipv4, is_pure_decimal)) {
     return is_valid = false;
   }
-  host = (pure_decimal_count == 4) ? std::string(original_input)
-                                   : ada::serializers::ipv4(ipv4);
+  host = is_pure_decimal ? std::string(input) : ada::serializers::ipv4(ipv4);
   host_type = IPV4;
   return true;
 }
 
 bool url::parse_ipv6(std::string_view input) {
   ada_log("parse_ipv6 ", input, " [", input.size(), " bytes]");
-  if (input.empty() || input.size() > 45) [[unlikely]] {
-    return is_valid = false;
-  }
   std::array<uint16_t, 8> address{};
-#if defined(ADA_AVX512_IPV6)
-  if (bool simd_valid; detail::try_parse_ipv6_avx512(input.data(), input.size(),
-                                                     address, simd_valid)) {
-    if (!simd_valid) [[unlikely]] {
-      return is_valid = false;
-    }
-    host = ada::serializers::ipv6(address);
-    host_type = IPV6;
-    return true;
-  }
-  address = {};
-#endif
-  const char* pointer = input.data();
-  const char* const end = pointer + input.size();
-  int piece_index = 0;
-  int compress = -1;
-
-  if (*pointer == ':') {
-    if (input.size() == 1 || pointer[1] != ':') [[unlikely]] {
-      return is_valid = false;
-    }
-    pointer += 2;
-    compress = ++piece_index;
-  }
-
-  while (pointer != end) {
-    if (piece_index == 8) [[unlikely]] {
-      return is_valid = false;
-    }
-    if (*pointer == ':') {
-      if (compress != -1) [[unlikely]] {
-        return is_valid = false;
-      }
-      ++pointer;
-      compress = ++piece_index;
-      continue;
-    }
-
-    uint16_t value = 0;
-    const int length = detail::parse_hex_piece(pointer, end, value);
-
-    if (pointer != end && *pointer == '.') {
-      if (length == 0) [[unlikely]] {
-        return is_valid = false;
-      }
-      pointer -= length;
-      if (piece_index > 6) [[unlikely]] {
-        return is_valid = false;
-      }
-
-      int numbers_seen = 0;
-      while (pointer != end) {
-        int ipv4_piece = -1;
-        if (numbers_seen > 0) {
-          if (*pointer == '.' && numbers_seen < 4) {
-            ++pointer;
-          } else {
-            return is_valid = false;
-          }
-        }
-        if (pointer == end || *pointer < '0' || *pointer > '9') [[unlikely]] {
-          return is_valid = false;
-        }
-        ipv4_piece = *pointer - '0';
-        ++pointer;
-        if (pointer != end && *pointer >= '0' && *pointer <= '9') {
-          if (ipv4_piece == 0) [[unlikely]] {
-            return is_valid = false;
-          }
-          ipv4_piece = ipv4_piece * 10 + (*pointer - '0');
-          ++pointer;
-          if (pointer != end && *pointer >= '0' && *pointer <= '9') {
-            ipv4_piece = ipv4_piece * 10 + (*pointer - '0');
-            ++pointer;
-            if (ipv4_piece > 255) [[unlikely]] {
-              return is_valid = false;
-            }
-          }
-        }
-        address[static_cast<size_t>(piece_index)] = static_cast<uint16_t>(
-            address[static_cast<size_t>(piece_index)] * 0x100 +
-            static_cast<uint16_t>(ipv4_piece));
-        ++numbers_seen;
-        if (numbers_seen == 2 || numbers_seen == 4) {
-          ++piece_index;
-        }
-      }
-      if (numbers_seen != 4) [[unlikely]] {
-        return is_valid = false;
-      }
-      break;
-    }
-
-    if (length == 0) [[unlikely]] {
-      return is_valid = false;
-    }
-
-    if (pointer != end && *pointer == ':') {
-      ++pointer;
-      if (pointer == end) [[unlikely]] {
-        return is_valid = false;
-      }
-    } else if (pointer != end) [[unlikely]] {
-      return is_valid = false;
-    }
-
-    address[static_cast<size_t>(piece_index)] = value;
-    ++piece_index;
-  }
-
-  if (compress != -1) {
-    const int right = piece_index - compress;
-    if (right > 0) {
-      const size_t dest = static_cast<size_t>(8 - right);
-      const size_t src = static_cast<size_t>(compress);
-      if (dest != src) {
-        for (size_t i = static_cast<size_t>(right); i-- > 0;) {
-          address[dest + i] = address[src + i];
-          address[src + i] = 0;
-        }
-      }
-    }
-  } else if (piece_index != 8) [[unlikely]] {
+  if (!detail::parse_ipv6_address(input, address)) {
     return is_valid = false;
   }
-
   host = ada::serializers::ipv6(address);
   ada_log("parse_ipv6 ", *host);
   host_type = IPV6;
