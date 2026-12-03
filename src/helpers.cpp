@@ -111,7 +111,7 @@ namespace {
 // If url's scheme is "file", path's size is 1, and path[0] is a normalized
 // Windows drive letter, then shortening the path is a no-op.
 ada_really_inline bool is_single_windows_drive_letter_path(
-    std::string_view path, ada::scheme::type type) noexcept {
+    std::string_view path, ada::scheme::type type) {
   return type == ada::scheme::type::FILE && !path.empty() &&
          path.find('/', 1) == std::string_view::npos &&
          checkers::is_normalized_windows_drive_letter(
@@ -543,7 +543,8 @@ ada_really_inline std::pair<size_t, bool> get_host_delimiter_location(
    * Boolean indicating whether ':' was found outside brackets.
    *
    * We seek the end of the hostname, indicated by the end of the view or by
-   * ':', '/', '?', or '\\' (for special URLs) outside a bracket range. Including
+   * ':', '/', '?', or '\\' (for special URLs) outside a bracket range.
+   * Including
    * '[' in the delimiter set lets us jump straight to the next delimiter and
    * skip any bracketed section via view.find(']').
    */
@@ -577,8 +578,9 @@ ada_really_inline bool is_trivial_prepared_path(std::string_view input,
     return false;
   }
   bool trivial_path =
-      special ? (accumulator == 0)
-              : ((accumulator & (need_encoding | dot_char | percent_char)) == 0);
+      special
+          ? (accumulator == 0)
+          : ((accumulator & (need_encoding | dot_char | percent_char)) == 0);
   if (accumulator == dot_char) {
     // '4' means that we have at least one dot, but nothing that requires
     // percent encoding or decoding. The only part that is not trivial is

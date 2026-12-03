@@ -1162,19 +1162,19 @@ bool url_aggregator::parse_opaque_host(std::string_view input) {
   answer.append(" bytes]\n");
 
   struct component_marker {
-    uint32_t offset;
     const char* name;
+    uint32_t offset;
     bool optional;
     bool print_offset;
   };
   const component_marker markers[] = {
-      {components.hash_start, "hash_start", true, false},
-      {components.search_start, "search_start", true, true},
-      {components.pathname_start, "pathname_start", false, true},
-      {components.host_end, "host_end", false, true},
-      {components.host_start, "host_start", false, true},
-      {components.username_end, "username_end", false, true},
-      {components.protocol_end, "protocol_end", false, true},
+      {"hash_start", components.hash_start, true, false},
+      {"search_start", components.search_start, true, true},
+      {"pathname_start", components.pathname_start, false, true},
+      {"host_end", components.host_end, false, true},
+      {"host_start", components.host_start, false, true},
+      {"username_end", components.username_end, false, true},
+      {"protocol_end", components.protocol_end, false, true},
   };
   auto is_drawn = [&](const component_marker& m) {
     return m.optional ? (m.offset != url_components::omitted)

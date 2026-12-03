@@ -181,16 +181,14 @@ tl::expected<url_pattern<regex_provider>, errors> parse_url_pattern_impl(
     return tl::unexpected(*err);
   }
 
-  if (auto err = compile_into(url_pattern_.search_component,
-                              processed_init->search.value(),
-                              url_pattern_helpers::canonicalize_search,
-                              compile_options)) {
+  if (auto err = compile_into(
+          url_pattern_.search_component, processed_init->search.value(),
+          url_pattern_helpers::canonicalize_search, compile_options)) {
     return tl::unexpected(*err);
   }
-  if (auto err = compile_into(url_pattern_.hash_component,
-                              processed_init->hash.value(),
-                              url_pattern_helpers::canonicalize_hash,
-                              compile_options)) {
+  if (auto err = compile_into(
+          url_pattern_.hash_component, processed_init->hash.value(),
+          url_pattern_helpers::canonicalize_hash, compile_options)) {
     return tl::unexpected(*err);
   }
 

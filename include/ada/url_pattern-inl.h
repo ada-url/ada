@@ -426,7 +426,7 @@ struct url_pattern_component_views {
 };
 
 inline url_pattern_component_views extract_url_pattern_views(
-    const url_aggregator& url) noexcept {
+    const url_aggregator& url) {
   // Protocol carries trailing ':', search carries leading '?', hash carries
   // leading '#'; URLPattern matches against the stripped component values.
   auto protocol = url.get_protocol();
@@ -441,9 +441,14 @@ inline url_pattern_component_views extract_url_pattern_views(
   if (hash.starts_with('#')) {
     hash.remove_prefix(1);
   }
-  return {protocol,          url.get_username(), url.get_password(),
-          url.get_hostname(), url.get_port(),    url.get_pathname(),
-          search,            hash};
+  return {protocol,
+          url.get_username(),
+          url.get_password(),
+          url.get_hostname(),
+          url.get_port(),
+          url.get_pathname(),
+          search,
+          hash};
 }
 
 inline result<url_aggregator> parse_url_for_pattern(
@@ -570,7 +575,7 @@ result<std::optional<url_pattern_result>> url_pattern<regex_provider>::match(
   auto hash_exec_result = hash_component.fast_match(views.hash);
   if (!hash_exec_result) return std::nullopt;
 
-  auto take_value = [&](std::optional<std::string> url_pattern_init::*member,
+  auto take_value = [&](std::optional<std::string> url_pattern_init::* member,
                         std::string_view view) -> std::string {
     return apply_storage ? std::move(*((*apply_storage).*member))
                          : std::string(view);

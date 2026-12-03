@@ -435,8 +435,8 @@ tl::expected<std::string, errors> canonicalize_port_with_protocol(
   if (default_port != 0) {
     uint16_t parsed_port{};
     // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-    auto result = std::from_chars(port->data(), port->data() + port->size(),
-                                  parsed_port);
+    auto result =
+        std::from_chars(port->data(), port->data() + port->size(), parsed_port);
     if (result.ec == std::errc() && parsed_port == default_port) {
       return "";
     }

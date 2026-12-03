@@ -340,8 +340,8 @@ ada_really_inline bool parse_ipv6_address(
   }
   address = {};
 #if defined(ADA_AVX512_IPV6)
-  if (bool simd_valid; try_parse_ipv6_avx512(input.data(), input.size(),
-                                             address, simd_valid)) {
+  if (bool simd_valid;
+      try_parse_ipv6_avx512(input.data(), input.size(), address, simd_valid)) {
     return simd_valid;
   }
   address = {};

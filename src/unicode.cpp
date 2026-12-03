@@ -652,9 +652,8 @@ bool percent_encode(const std::string_view input, const uint8_t character_set[],
   out.append(input.data(), index);
   ada_log("percent_encode processing ", input.size() - index, " bytes");
   // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-  append_percent_encoded_scalar(input.data() + index,
-                                input.data() + input.size(), character_set,
-                                out);
+  append_percent_encoded_scalar(
+      input.data() + index, input.data() + input.size(), character_set, out);
   return true;
 }
 
