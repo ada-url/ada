@@ -141,13 +141,93 @@ parse_ipv4_decimal_scalar(const char* p, const char* pend) noexcept {
 }
 
 #if defined(ADA_AVX512_IPV4)
-// Table-free AVX-512VL IPv4 parse (simdip parse_ipv4_avx512vl_notab5).
-// Needs VBMI2 for vpcompressb; ADA_AVX512 stays BW+VL (IPv6 does not use
-// VBMI2). Masked load of exactly `len` bytes (no over-read). Digit
-// placement is computed from compressed delimiter positions; octet > 255
-// is a dword compare on the zero-padded reversed digit group, in parallel
-// with the convert. Unusual-but-valid forms (octal, hex, leading zeros,
-// fewer than four parts) return ipv4_fast_fail so the general parser runs.
+// Table-free AVX-512 IPv4 parse (simdip, avx512ip_notab11.h). Needs VBMI2 for
+// vpcompressb. Masked load of exactly `len` bytes (no over-read); the digit
+// placement is computed from the compressed delimiter positions, not looked
+// up, so the kernel has no table to miss in cache.
+//
+// Layout: one octet per dword, dword 0 = D ... dword 3 = A; lanes per dword
+// H T O S (hundreds, tens, ones, start), weights 100 10 1 0.
+//   The load fills lanes >= len with '.', and one compare masked to lanes
+//   0..len gives M = the dots plus a terminator at len.
+//   c = compress(M, 1..16) = [d1+1, d2+1, d3+1, len+1, 0, ...] when there are
+//   exactly three dots: where each octet would start.
+//   av = per dword (e-4, e-3, e-2, S): the sources of H, T, O, and the start.
+//   bv = per dword (S, S, S, e-4).
+//   kv = av >= bv (signed): H, T, O inside the octet; S lane: at most three
+//   digits. Where kv is clear, a lane takes 0 (H, T: optional) or 0xFF (O, S:
+//   an empty or a four-digit octet), which fails the <= 9 test.
+//   A fourth dot moves A's start past its end; fewer than three dots leave an
+//   end at 0: either way an octet fails.
+//   Leading zero: the H or T lane at the start of a multi-digit octet must be
+//   >= 1. Overflow: (sums << 4) is or-ed into bytes 1..3 of each dword, so an
+//   octet > 255 puts a byte >= 0x10 there and fails the same test.
+// Not constexpr: GCC then keeps the constants as memory operands instead of
+// rebuilding them with immediate moves and broadcasts on every call.
+alignas(16) inline uint8_t ipv4_avx512_k[12][16] = {
+    {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},  // source
+    {3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 4},  // av pattern
+    {0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD, 0xFE, 0, 0xFC, 0xFD, 0xFE, 0, 0xFC,
+     0xFD, 0xFE, 0},  // av offsets
+    {3, 3, 3, 0, 7, 7, 7, 4, 11, 11, 11, 8, 15, 15, 15, 12},  // bv from av
+    {0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF,
+     0xFF},  // fill
+    {'.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.', '.',
+     '.', '.'},  // dots
+    {0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0,
+     0xD0, 0xD0, 0xD0, 0xD0},  // -'0'
+    {100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0},  // weights
+    {1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0},  // lead-digit bound
+    {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9},  // upper bound
+    {0, 0xF0, 0xFF, 0xFF, 0, 0xF0, 0xFF, 0xFF, 0, 0xF0, 0xFF, 0xFF, 0, 0xF0,
+     0xFF, 0xFF},  // bytes of sums << 4 that must be zero
+    {12, 8, 4, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+     0x80, 0x80}};  // pack A B C D
+
+// Strict dotted quad, 7 <= len <= 15: returns false or stores the address
+// (network order) in `out`.
+ada_really_inline bool ipv4_avx512_strict(const char* data, size_t len,
+                                          uint32_t& out) noexcept {
+  const auto K = [](int i) {
+    return _mm_load_si128(reinterpret_cast<const __m128i*>(ipv4_avx512_k[i]));
+  };
+#if defined(__BMI2__)
+  const uint32_t kmi = _bzhi_u32(0xFFFFu, static_cast<uint32_t>(len));
+#else
+  const uint32_t kmi = (1u << static_cast<uint32_t>(len)) - 1u;
+#endif
+  const __m128i dots = K(5);
+  const __m128i raw = _mm_mask_loadu_epi8(dots, static_cast<__mmask16>(kmi),
+                                          reinterpret_cast<const void*>(data));
+  const __mmask16 m = _mm_mask_cmpeq_epi8_mask(
+      static_cast<__mmask16>(2 * kmi + 1), raw, dots);
+  const __m128i c = _mm_maskz_compress_epi8(m, K(0));
+  const __m128i av = _mm_add_epi8(_mm_shuffle_epi8(c, K(1)), K(2));
+  const __m128i bv = _mm_shuffle_epi8(av, K(3));
+  const __mmask16 kv = _mm_cmpge_epi8_mask(av, bv);
+  const __m128i lanes =
+      _mm_mask_shuffle_epi8(K(4), kv, _mm_add_epi8(raw, K(6)), av);
+#if defined(__AVX512VNNI__)
+  const __m128i sums = _mm_dpbusd_epi32(_mm_setzero_si128(), lanes, K(7));
+#else
+  // At most 255 * 110 + 255 per dword: no saturation in the 16-bit pairs.
+  const __m128i sums =
+      _mm_madd_epi16(_mm_maddubs_epi16(lanes, K(7)), _mm_set1_epi16(1));
+#endif
+  const __m128i lb = _mm_and_si128(_mm_cmpeq_epi8(av, bv), K(8));
+  const __m128i chk = _mm_ternarylogic_epi32(lanes, _mm_slli_epi16(sums, 4),
+                                             K(10), 0xF8);
+  const __mmask16 above = _mm_cmpge_epu8_mask(lanes, lb);
+  const __mmask16 good = _mm_mask_cmple_epu8_mask(above, chk, K(9));
+  if (static_cast<uint32_t>(good) != 0xFFFFu) [[unlikely]] {
+    return false;
+  }
+  out = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_shuffle_epi8(sums, K(11))));
+  return true;
+}
+
+// Unusual-but-valid forms (octal, hex, leading zeros, fewer than four parts)
+// return ipv4_fast_fail so the general parser runs.
 ada_really_inline uint64_t try_parse_ipv4_avx512(const char* data,
                                                  size_t len) noexcept {
   // One trailing dot is WHATWG-legal ("1.2.3.4."); the SIMD kernel is
@@ -155,84 +235,18 @@ ada_really_inline uint64_t try_parse_ipv4_avx512(const char* data,
   if (data[len - 1] == '.') {
     --len;
   }
-  if (len > 15) [[unlikely]] {
+  if (len < 7 || len > 15) [[unlikely]] {
     return ipv4_fast_fail;
   }
-
-#if defined(__BMI2__)
-  const uint32_t len_mask = _bzhi_u32(0xFFFFFFFFu, static_cast<unsigned>(len));
-#else
-  const uint32_t len_mask = (1u << static_cast<unsigned>(len)) - 1u;
-#endif
-  const __mmask16 len_k = static_cast<__mmask16>(len_mask);
-  const __m128i dot = _mm_set1_epi8('.');
-  const __m128i v =
-      _mm_mask_loadu_epi8(dot, len_k, reinterpret_cast<const void*>(data));
-
-  const __mmask16 delim = _mm_cmpeq_epi8_mask(v, dot);
-  const uint32_t dots = static_cast<uint32_t>(delim) & len_mask;
-  const uint32_t keep = len_mask & ~dots;
-
-  const __m128i zero = _mm_set1_epi8('0');
-  const __m128i digits = _mm_sub_epi8(v, zero);
-  const __mmask16 is_digit = _mm_cmple_epu8_mask(digits, _mm_set1_epi8(9));
-  // Junk in a digit slot: inside [0, len) yet neither a digit nor a dot.
-  const __mmask16 hole = _kandn_mask16(_kor_mask16(delim, is_digit), len_k);
-  const __m128i v0 = _mm_maskz_mov_epi8(is_digit, digits);
-
-  const __m128i iota =
-      _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-  const __m128i c = _mm_maskz_compress_epi8(delim, iota);
-  const __m128i k_rep =
-      _mm_setr_epi8(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
-  const __m128i qi = _mm_shuffle_epi8(c, k_rep);
-  const __m128i prev =
-      _mm_shuffle_epi8(_mm_alignr_epi8(c, _mm_set1_epi8(-1), 15), k_rep);
-  // Reversed group order: lane 4i+j fetches q_i-(j+1), so the dword is
-  // ones | tens<<8 | hundreds<<16, monotone in the decimal value.
-  const __m128i offr = _mm_setr_epi8(-1, -2, -3, -4, -1, -2, -3, -4, -1, -2, -3,
-                                     -4, -1, -2, -3, -4);
-  const __m128i idx = _mm_max_epi8(_mm_add_epi8(qi, offr), prev);
-  const __m128i padded = _mm_shuffle_epi8(v0, idx);
-
-  const __m128i lim =
-      _mm_setr_epi8(5, 5, 2, 0, 5, 5, 2, 0, 5, 5, 2, 0, 5, 5, 2, 0);
-  const __mmask8 over = _mm_cmpgt_epu32_mask(padded, lim);
-  const __m128i wtsr =
-      _mm_setr_epi8(1, 10, 100, 0, 1, 10, 100, 0, 1, 10, 100, 0, 1, 10, 100, 0);
-#if defined(__AVX512VNNI__)
-  const __m128i res = _mm_dpbusd_epi32(_mm_setzero_si128(), padded, wtsr);
-#else
-  const __m128i res =
-      _mm_madd_epi16(_mm_maddubs_epi16(padded, wtsr), _mm_set1_epi16(1));
-#endif
-
-  const __m128i gmin =
-      _mm_setr_epi8(1, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-  const __m128i gmax =
-      _mm_setr_epi8(2, 2, 2, 2, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-  const __m128i gap = _mm_sub_epi8(c, _mm_slli_si128(c, 1));
-  const __mmask16 bad_gap = _mm_cmpgt_epu8_mask(_mm_sub_epi8(gap, gmin), gmax);
-
-  const uint32_t zero_bits =
-      static_cast<uint32_t>(_mm_cmpeq_epi8_mask(v, zero));
-  const uint32_t start_bits = (dots << 1) | 1u;
-
-  const __mmask16 kerr =
-      _kor_mask16(_kor_mask16(hole, static_cast<__mmask16>(over)), bad_gap);
-  const uint32_t gerr = static_cast<uint32_t>(_mm_popcnt_u32(dots) ^ 3u) |
-                        (zero_bits & start_bits & (keep >> 1));
-
-  if ((gerr | static_cast<uint32_t>(kerr)) == 0) [[likely]] {
-    const uint32_t packed =
-        static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_cvtepi32_epi8(res)));
-#if defined(__GNUC__) || defined(__clang__)
-    return static_cast<uint64_t>(__builtin_bswap32(packed));
-#else
-    return static_cast<uint64_t>(_byteswap_ulong(packed));
-#endif
+  uint32_t packed;
+  if (!ipv4_avx512_strict(data, len, packed)) {
+    return ipv4_fast_fail;
   }
-  return ipv4_fast_fail;
+#if defined(__GNUC__) || defined(__clang__)
+  return static_cast<uint64_t>(__builtin_bswap32(packed));
+#else
+  return static_cast<uint64_t>(_byteswap_ulong(packed));
+#endif
 }
 #endif  // ADA_AVX512_IPV4
 
@@ -553,7 +567,7 @@ ada_really_inline uint64_t try_parse_ipv4_neon(const char* data,
  * Accepts an optional single trailing dot.
  *
  * On AVX-512BW+VL+VBMI2 targets, uses a table-free SIMD parse (masked
- * load, no source over-read) based on parse_ipv4_avx512vl_notab5.
+ * load, no source over-read) from simdip's avx512ip_notab11.h.
  * On x86-64 SSE4.1 targets, uses the hybrid table + pshufb parse (two
  * 8-byte loads, no source over-read, small compile-time lookup table).
  * On little-endian AArch64, uses the same scheme with NEON tbl in place of

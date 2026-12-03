@@ -11,17 +11,22 @@
 #include "ada/common_defs.h"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
-// The IPv6 kernel needs vpermi2b/vpermb (VBMI) and vpcompressb/vpexpandb
-// (VBMI2) on top of ADA_AVX512's BW+VL.
+// The IPv6 kernel needs vpermi2b/vpermb (VBMI) and vpcompressb (VBMI2) on top
+// of ADA_AVX512's BW+VL. An embedded dotted quad is parsed by the AVX-512 IPv4
+// kernel of checkers-inl.h, which these conditions also enable.
 #if defined(ADA_AVX512) && defined(__AVX512VBMI__) && defined(__AVX512VBMI2__)
 #define ADA_AVX512_IPV6 1
 #endif
 
 #if defined(ADA_AVX512)
 #include <immintrin.h>
+#endif
+#if defined(ADA_AVX512_IPV6)
+#include "ada/checkers-inl.h"
 #endif
 
 namespace ada::detail {
@@ -184,18 +189,12 @@ ada_really_inline void ipv6_gather(__m128i ends, __m128i prev, __m512i nib,
                    _mm256_cvtepi32_epi16(hextets));
 }
 
-// Parse an IPv6 host with one masked 512-bit load. Derived from
-// vtlmks/ipv6-avx512 (Peter Fors, MIT).
-//
-// Returns false when the input is outside this kernel's grammar and the caller
-// must run the scalar parser. Otherwise `valid` receives the verdict, and
-// `address` the eight hextets when valid.
-ada_really_inline bool try_parse_ipv6_avx512(const char* data, size_t len,
-                                             std::array<uint16_t, 8>& address,
-                                             bool& valid) noexcept {
-  if (len < 2 || len > 45) [[unlikely]] {
-    return false;
-  }
+// The IPv6 kernel proper, on a vector already loaded with ':' in the lanes
+// >= len (2 <= len <= 45, no '.' in the address). Returns whether the address
+// is valid; when it is, `address` holds the eight hextets. Derived from
+// vtlmks/ipv6-avx512 (Peter Fors, MIT), via simdip's ipv6_direct.h.
+ada_really_inline bool ipv6_avx512_core(__m512i v, size_t len,
+                                        std::array<uint16_t, 8>& address) noexcept {
   // ':' rather than 0x80 for the colon, so a clamped index reads a zero nibble.
   alignas(64) static constexpr uint8_t hex_lo[64] = {
       0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
@@ -219,19 +218,7 @@ ada_really_inline bool try_parse_ipv6_avx512(const char* data, size_t len,
 
   const __mmask64 active =
       static_cast<__mmask64>(_bzhi_u64(~0ULL, static_cast<uint32_t>(len)));
-  const __m512i colon = _mm512_set1_epi8(':');
-  // Merging ':' into the tail makes the terminator at `len` a real colon, so
-  // the compress mask below never has to be rebuilt in a general register.
-  const __m512i v = _mm512_mask_loadu_epi8(colon, active, data);
-  const __mmask64 mcolon = _mm512_cmpeq_epi8_mask(v, colon);
-
-  // An embedded dotted quad is the one valid form this kernel does not cover.
-  // Because that is the only gap, every other input it does not accept is
-  // invalid, which is what makes `valid = false` below safe.
-  if (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('.'))) [[unlikely]] {
-    return false;
-  }
-
+  const __mmask64 mcolon = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(':'));
   const __m512i nib = _mm512_permutex2var_epi8(_mm512_load_si512(hex_lo), v,
                                                _mm512_load_si512(hex_hi));
   const __m128i comp = _mm512_castsi512_si128(
@@ -258,33 +245,113 @@ ada_really_inline bool try_parse_ipv6_avx512(const char* data, size_t len,
     err = _kor_mask64(
         err, static_cast<__mmask64>(static_cast<uint16_t>(_mm_cmpgt_epu8_mask(
                  _mm_sub_epi8(width, _mm_set1_epi8(2)), wmax))));
-    valid = (_mm_popcnt_u64(mc & act) == 7) && !err;
-    return true;
+    return (_mm_popcnt_u64(mc & act) == 7) && !err;
   }
 
-  // Drop the zero-width gap field(s), then expand the surviving head and tail
-  // fields into eight slots with all-zero groups inserted at the gap.
+  // "::": direct placement. With c colons inside the address and `head`
+  // fields before the "::", slot j takes field j if j < head, field c - 7 + j
+  // (counted from the end) if that is >= head, and an inserted zero group
+  // otherwise, whose end and clamp target are -1: its indices clamp to byte
+  // 63, a tail colon, and read zero. So does the zero-width field of the "::"
+  // itself when a slot takes it.
+  const uint32_t c = static_cast<uint32_t>(_mm_popcnt_u64(mc & act));
   const uint32_t head = static_cast<uint32_t>(_mm_popcnt_u64(mc & (dc - 1))) +
                         static_cast<uint32_t>(dc > 1);
-  const __mmask16 keep = _mm_cmpgt_epi8_mask(width, _mm_set1_epi8(1));
-  const uint32_t kept = static_cast<uint32_t>(_mm_popcnt_u32(keep));
-  const __mmask16 slots = static_cast<__mmask16>(
-      ~(_bzhi_u32(0xFFFFFFFFu, 8 - kept) << head) & 0xFFu);
-  // Inserted groups take prev = -1, so their indices clamp to byte 63, a tail
-  // colon, and read zero.
-  ipv6_gather(_mm_maskz_expand_epi8(slots, _mm_maskz_compress_epi8(keep, comp)),
-              _mm_mask_expand_epi8(_mm_set1_epi8(-1), slots,
-                                   _mm_maskz_compress_epi8(keep, prev)),
-              nib, address);
+  const __m128i j =
+      _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+  const __m128i hb = _mm_set1_epi8(static_cast<char>(head));
+  const __m128i t = _mm_add_epi8(j, _mm_set1_epi8(static_cast<char>(c - 7)));
+  const __mmask16 use_head = _mm_cmpgt_epi8_mask(hb, j);
+  const __mmask16 use_tail = _mm_cmpge_epi8_mask(t, hb);
+  const __m128i field = _mm_mask_mov_epi8(t, use_head, j);
+  const __mmask16 real = _kor_mask16(use_head, use_tail);
+  const __m128i minus1 = _mm_set1_epi8(-1);
+  ipv6_gather(_mm_mask_shuffle_epi8(minus1, real, comp, field),
+              _mm_mask_shuffle_epi8(minus1, real, prev, field), nib, address);
 
-  uint64_t err = _mm512_movepi8_mask(v);    // high-bit bytes
-  err |= _mm512_movepi8_mask(nib) & ~mc;    // non-hex
-  err |= _blsr_u64(dc);                     // a second "::"
-  err |= static_cast<uint64_t>(kept >= 8);  // "::" elides nothing
-  err |= _mm_cmpgt_epu8_mask(width, _mm_set1_epi8(5)) & keep;  // group > 4
+  uint64_t err = _mm512_movepi8_mask(v);  // high-bit bytes
+  err |= _mm512_movepi8_mask(nib) & ~mc;  // non-hex
+  err |= _blsr_u64(dc);                   // a second "::"
+  // groups written: c colons, minus one for a "::" at either end; at most 7,
+  // so that the "::" elides at least one group
+  const uint32_t groups = c - static_cast<uint32_t>(dc & 1) -
+                          static_cast<uint32_t>((dc >> (len - 2)) & 1);
+  err |= static_cast<uint64_t>(groups > 7);
+  err |= _mm_cmpgt_epu8_mask(width, _mm_set1_epi8(5));     // group > 4
   err |= (mc & 1ULL) & ~dc;                                // leading lone ':'
   err |= ((mc >> (len - 1)) & 1ULL) & ~(dc >> (len - 2));  // trailing lone ':'
-  valid = !err;
+  return !err;
+}
+
+// Embedded IPv4 ("X:d.d.d.d"): the address has the group layout of "X:0:0".
+// The quad is parsed by the strict AVX-512 IPv4 kernel, the lanes from the
+// quad on are rewritten in the register to "0:0" plus the colon fill, the
+// core parses the result, and the quad becomes the last two hextets. Returns
+// false (scalar parser) for anything it does not settle.
+ada_never_inline bool ipv6_avx512_dotted(const char* data, size_t len,
+                                         __m512i v, uint64_t dots,
+                                         std::array<uint16_t, 8>& address,
+                                         bool& valid) noexcept {
+  const uint64_t act = _bzhi_u64(~0ULL, static_cast<uint32_t>(len));
+  const uint64_t colons = static_cast<uint64_t>(_mm512_cmpeq_epi8_mask(
+                              v, _mm512_set1_epi8(':'))) &
+                          act;
+  if (colons == 0) {
+    return false;
+  }
+  const uint32_t last_colon = 63u - static_cast<uint32_t>(std::countl_zero(colons));
+  if (static_cast<uint32_t>(std::countr_zero(dots)) <= last_colon) {
+    return false;
+  }
+  const size_t off = static_cast<size_t>(last_colon) + 1;
+  const size_t n4 = len - off;
+  uint32_t quad;
+  if (n4 < 7 || n4 > 15 ||
+      !checkers::detail::ipv4_avx512_strict(data + off, n4, quad)) {
+    return false;
+  }
+  const __mmask64 from =
+      static_cast<__mmask64>(~_bzhi_u64(~0ULL, static_cast<uint32_t>(off)));
+  __m512i v2 = _mm512_mask_mov_epi8(v, from, _mm512_set1_epi8(':'));
+  v2 = _mm512_mask_mov_epi8(v2, static_cast<__mmask64>(5ULL << off),
+                            _mm512_set1_epi8('0'));
+  if (!ipv6_avx512_core(v2, off + 3, address)) {
+    return false;
+  }
+  // quad holds the four bytes in address order.
+  const uint8_t* q = reinterpret_cast<const uint8_t*>(&quad);
+  address[6] = static_cast<uint16_t>((q[0] << 8) | q[1]);
+  address[7] = static_cast<uint16_t>((q[2] << 8) | q[3]);
+  valid = true;
+  return true;
+}
+
+// Parse an IPv6 host with one masked 512-bit load.
+//
+// Returns false when the input is outside this kernel's grammar and the caller
+// must run the scalar parser. Otherwise `valid` receives the verdict, and
+// `address` the eight hextets when valid.
+ada_really_inline bool try_parse_ipv6_avx512(const char* data, size_t len,
+                                             std::array<uint16_t, 8>& address,
+                                             bool& valid) noexcept {
+  if (len < 2 || len > 45) [[unlikely]] {
+    return false;
+  }
+  const __mmask64 active =
+      static_cast<__mmask64>(_bzhi_u64(~0ULL, static_cast<uint32_t>(len)));
+  // Merging ':' into the tail makes the terminator at `len` a real colon, so
+  // the compress mask never has to be rebuilt in a general register.
+  const __m512i v =
+      _mm512_mask_loadu_epi8(_mm512_set1_epi8(':'), active, data);
+  // An embedded dotted quad is the one valid form the core does not cover.
+  // Because that is the only gap, every other input it does not accept is
+  // invalid, which is what makes `valid = false` safe.
+  const uint64_t dots = static_cast<uint64_t>(
+      _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('.')));
+  if (dots) [[unlikely]] {
+    return ipv6_avx512_dotted(data, len, v, dots, address, valid);
+  }
+  valid = ipv6_avx512_core(v, len, address);
   return true;
 }
 #endif  // ADA_AVX512_IPV6
