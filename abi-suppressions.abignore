@@ -45,3 +45,10 @@
 
 [suppress_variable]
   symbol_name_regexp = ^_Z(GV)?N3ada22url_search_params_iter.*5EMPTYE$
+
+# Private header-inline helper defined only in include/ada/checkers-inl.h
+# (not declared in checkers.h). Callers instantiate it from the header; an
+# out-of-line weak copy was only emitted in libada.so when GCC stopped
+# inlining it.
+[suppress_function]
+  name = ada::checkers::is_ipv4_number_char

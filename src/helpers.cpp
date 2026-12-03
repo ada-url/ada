@@ -263,6 +263,25 @@ ada_really_inline constexpr bool is_host_delimiter(char c) noexcept {
 // :, /, ? or [ (and \\ when is_special is true). If none is found,
 // view.size() is returned. For use within get_host_delimiter_location.
 #if ADA_SSSE3
+namespace {
+ada_really_inline int match_host_delimiter_mask(const char* ptr,
+                                                __m128i low_mask,
+                                                __m128i high_mask,
+                                                __m128i fmask,
+                                                __m128i zero) noexcept {
+  __m128i word = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr));
+  __m128i lowpart = _mm_shuffle_epi8(low_mask, _mm_and_si128(word, fmask));
+  __m128i highpart = _mm_shuffle_epi8(
+      high_mask, _mm_and_si128(_mm_srli_epi16(word, 4), fmask));
+  __m128i classify = _mm_and_si128(lowpart, highpart);
+  __m128i is_zero = _mm_cmpeq_epi8(classify, zero);
+  // _mm_movemask_epi8 returns a 16-bit mask in bits 0-15, with bits 16-31
+  // zero. After NOT (~), bits 16-31 become 1. We must mask to 16 bits to
+  // avoid false positives.
+  return ~_mm_movemask_epi8(is_zero) & 0xFFFF;
+}
+}  // namespace
+
 template <bool is_special>
 ada_really_inline size_t find_next_host_delimiter(std::string_view view,
                                                   size_t location) noexcept {
@@ -291,32 +310,38 @@ ada_really_inline size_t find_next_host_delimiter(std::string_view view,
                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
   const __m128i fmask = _mm_set1_epi8(0xf);
   const __m128i zero = _mm_setzero_si128();
-  auto match_mask = [&](const char* ptr) noexcept -> int {
-    __m128i word = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr));
-    __m128i lowpart = _mm_shuffle_epi8(low_mask, _mm_and_si128(word, fmask));
-    __m128i highpart = _mm_shuffle_epi8(
-        high_mask, _mm_and_si128(_mm_srli_epi16(word, 4), fmask));
-    __m128i classify = _mm_and_si128(lowpart, highpart);
-    __m128i is_zero = _mm_cmpeq_epi8(classify, zero);
-    // _mm_movemask_epi8 returns a 16-bit mask in bits 0-15, with bits 16-31
-    // zero. After NOT (~), bits 16-31 become 1. We must mask to 16 bits to
-    // avoid false positives.
-    return ~_mm_movemask_epi8(is_zero) & 0xFFFF;
-  };
   size_t i = location;
   for (; i + 15 < view.size(); i += 16) {
-    if (int mask = match_mask(view.data() + i); mask != 0) {
+    if (int mask = match_host_delimiter_mask(view.data() + i, low_mask,
+                                             high_mask, fmask, zero);
+        mask != 0) {
       return i + trailing_zeroes(static_cast<uint32_t>(mask));
     }
   }
   if (i < view.size()) {
-    if (int mask = match_mask(view.data() + view.length() - 16); mask != 0) {
+    if (int mask = match_host_delimiter_mask(view.data() + view.length() - 16,
+                                             low_mask, high_mask, fmask, zero);
+        mask != 0) {
       return view.length() - 16 + trailing_zeroes(static_cast<uint32_t>(mask));
     }
   }
   return size_t(view.size());
 }
 #elif ADA_NEON
+namespace {
+ada_really_inline uint8x8_t
+match_host_delimiter_nibble(const char* ptr, uint8x16_t low_mask,
+                            uint8x16_t high_mask, uint8x16_t fmask) noexcept {
+  uint8x16_t word = vld1q_u8(reinterpret_cast<const uint8_t*>(ptr));
+  uint8x16_t lowpart = vqtbl1q_u8(low_mask, vandq_u8(word, fmask));
+  uint8x16_t highpart = vqtbl1q_u8(high_mask, vshrq_n_u8(word, 4));
+  // vtstq_u8 gives us 0xFF where (lowpart & highpart) is non-zero and 0x00
+  // elsewhere: unlike the plain AND, that is a proper comparison mask, which
+  // is what to_nibble_mask requires.
+  return to_nibble_mask(vtstq_u8(lowpart, highpart));
+}
+}  // namespace
+
 template <bool is_special>
 ada_really_inline size_t find_next_host_delimiter(std::string_view view,
                                                   size_t location) noexcept {
@@ -338,23 +363,17 @@ ada_really_inline size_t find_next_host_delimiter(std::string_view view,
       ada_make_uint8x16_t(0x00, 0x00, 0x02, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00,
                           0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
   uint8x16_t fmask = vmovq_n_u8(0xf);
-  auto match_nibble = [&](const char* ptr) noexcept -> uint8x8_t {
-    uint8x16_t word = vld1q_u8(reinterpret_cast<const uint8_t*>(ptr));
-    uint8x16_t lowpart = vqtbl1q_u8(low_mask, vandq_u8(word, fmask));
-    uint8x16_t highpart = vqtbl1q_u8(high_mask, vshrq_n_u8(word, 4));
-    // vtstq_u8 gives us 0xFF where (lowpart & highpart) is non-zero and 0x00
-    // elsewhere: unlike the plain AND, that is a proper comparison mask, which
-    // is what to_nibble_mask requires.
-    return to_nibble_mask(vtstq_u8(lowpart, highpart));
-  };
   size_t i = location;
   for (; i + 15 < view.size(); i += 16) {
-    if (uint8x8_t matches = match_nibble(view.data() + i); any_set(matches)) {
+    if (uint8x8_t matches = match_host_delimiter_nibble(
+            view.data() + i, low_mask, high_mask, fmask);
+        any_set(matches)) {
       return i + first_set(matches);
     }
   }
   if (i < view.size()) {
-    if (uint8x8_t matches = match_nibble(view.data() + view.length() - 16);
+    if (uint8x8_t matches = match_host_delimiter_nibble(
+            view.data() + view.length() - 16, low_mask, high_mask, fmask);
         any_set(matches)) {
       return view.length() - 16 + first_set(matches);
     }
@@ -362,6 +381,30 @@ ada_really_inline size_t find_next_host_delimiter(std::string_view view,
   return size_t(view.size());
 }
 #elif ADA_SSE2
+namespace {
+template <bool is_special>
+ada_really_inline int match_host_delimiter_mask(const char* ptr, __m128i mask1,
+                                                __m128i mask2, __m128i mask3,
+                                                __m128i mask4,
+                                                __m128i mask5) noexcept {
+  __m128i word = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr));
+  __m128i m1 = _mm_cmpeq_epi8(word, mask1);
+  __m128i m2 = _mm_cmpeq_epi8(word, mask2);
+  __m128i m4 = _mm_cmpeq_epi8(word, mask4);
+  __m128i m5 = _mm_cmpeq_epi8(word, mask5);
+  __m128i m;
+  if constexpr (is_special) {
+    __m128i m3 = _mm_cmpeq_epi8(word, mask3);
+    m = _mm_or_si128(_mm_or_si128(_mm_or_si128(m1, m2), _mm_or_si128(m3, m4)),
+                     m5);
+  } else {
+    (void)mask3;
+    m = _mm_or_si128(_mm_or_si128(m1, m2), _mm_or_si128(m4, m5));
+  }
+  return _mm_movemask_epi8(m);
+}
+}  // namespace
+
 template <bool is_special>
 ada_really_inline size_t find_next_host_delimiter(std::string_view view,
                                                   size_t location) noexcept {
@@ -377,34 +420,51 @@ ada_really_inline size_t find_next_host_delimiter(std::string_view view,
   // fast path for long strings (expected to be common)
   const __m128i mask1 = _mm_set1_epi8(':');
   const __m128i mask2 = _mm_set1_epi8('/');
+  const __m128i mask3 = is_special ? _mm_set1_epi8('\\') : _mm_setzero_si128();
   const __m128i mask4 = _mm_set1_epi8('?');
   const __m128i mask5 = _mm_set1_epi8('[');
-  auto match_mask = [&](const char* ptr) noexcept -> int {
-    __m128i word = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr));
-    __m128i m1 = _mm_cmpeq_epi8(word, mask1);
-    __m128i m2 = _mm_cmpeq_epi8(word, mask2);
-    __m128i m4 = _mm_cmpeq_epi8(word, mask4);
-    __m128i m5 = _mm_cmpeq_epi8(word, mask5);
-    __m128i m = _mm_or_si128(_mm_or_si128(m1, m2), _mm_or_si128(m4, m5));
-    if constexpr (is_special) {
-      m = _mm_or_si128(m, _mm_cmpeq_epi8(word, _mm_set1_epi8('\\')));
-    }
-    return _mm_movemask_epi8(m);
-  };
   size_t i = location;
   for (; i + 15 < view.size(); i += 16) {
-    if (int mask = match_mask(view.data() + i); mask != 0) {
+    if (int mask = match_host_delimiter_mask<is_special>(
+            view.data() + i, mask1, mask2, mask3, mask4, mask5);
+        mask != 0) {
       return i + trailing_zeroes(mask);
     }
   }
   if (i < view.size()) {
-    if (int mask = match_mask(view.data() + view.length() - 16); mask != 0) {
+    if (int mask = match_host_delimiter_mask<is_special>(
+            view.data() + view.length() - 16, mask1, mask2, mask3, mask4,
+            mask5);
+        mask != 0) {
       return view.length() - 16 + trailing_zeroes(mask);
     }
   }
   return size_t(view.length());
 }
 #elif ADA_LSX
+namespace {
+template <bool is_special>
+ada_really_inline int match_host_delimiter_mask(const char* ptr, __m128i mask1,
+                                                __m128i mask2, __m128i mask3,
+                                                __m128i mask4,
+                                                __m128i mask5) noexcept {
+  __m128i word = __lsx_vld(reinterpret_cast<const __m128i*>(ptr), 0);
+  __m128i m1 = __lsx_vseq_b(word, mask1);
+  __m128i m2 = __lsx_vseq_b(word, mask2);
+  __m128i m4 = __lsx_vseq_b(word, mask4);
+  __m128i m5 = __lsx_vseq_b(word, mask5);
+  __m128i m;
+  if constexpr (is_special) {
+    __m128i m3 = __lsx_vseq_b(word, mask3);
+    m = __lsx_vor_v(__lsx_vor_v(__lsx_vor_v(m1, m2), __lsx_vor_v(m3, m4)), m5);
+  } else {
+    (void)mask3;
+    m = __lsx_vor_v(__lsx_vor_v(m1, m2), __lsx_vor_v(m4, m5));
+  }
+  return __lsx_vpickve2gr_hu(__lsx_vmsknz_b(m), 0);
+}
+}  // namespace
+
 template <bool is_special>
 ada_really_inline size_t find_next_host_delimiter(std::string_view view,
                                                   size_t location) noexcept {
@@ -420,28 +480,22 @@ ada_really_inline size_t find_next_host_delimiter(std::string_view view,
   // fast path for long strings (expected to be common)
   const __m128i mask1 = __lsx_vrepli_b(':');
   const __m128i mask2 = __lsx_vrepli_b('/');
+  const __m128i mask3 = is_special ? __lsx_vrepli_b('\\') : __lsx_vrepli_b(0);
   const __m128i mask4 = __lsx_vrepli_b('?');
   const __m128i mask5 = __lsx_vrepli_b('[');
-  auto match_mask = [&](const char* ptr) noexcept -> int {
-    __m128i word = __lsx_vld(reinterpret_cast<const __m128i*>(ptr), 0);
-    __m128i m1 = __lsx_vseq_b(word, mask1);
-    __m128i m2 = __lsx_vseq_b(word, mask2);
-    __m128i m4 = __lsx_vseq_b(word, mask4);
-    __m128i m5 = __lsx_vseq_b(word, mask5);
-    __m128i m = __lsx_vor_v(__lsx_vor_v(m1, m2), __lsx_vor_v(m4, m5));
-    if constexpr (is_special) {
-      m = __lsx_vor_v(m, __lsx_vseq_b(word, __lsx_vrepli_b('\\')));
-    }
-    return __lsx_vpickve2gr_hu(__lsx_vmsknz_b(m), 0);
-  };
   size_t i = location;
   for (; i + 15 < view.size(); i += 16) {
-    if (int mask = match_mask(view.data() + i); mask != 0) {
+    if (int mask = match_host_delimiter_mask<is_special>(
+            view.data() + i, mask1, mask2, mask3, mask4, mask5);
+        mask != 0) {
       return i + trailing_zeroes(mask);
     }
   }
   if (i < view.size()) {
-    if (int mask = match_mask(view.data() + view.length() - 16); mask != 0) {
+    if (int mask = match_host_delimiter_mask<is_special>(
+            view.data() + view.length() - 16, mask1, mask2, mask3, mask4,
+            mask5);
+        mask != 0) {
       return view.length() - 16 + trailing_zeroes(mask);
     }
   }

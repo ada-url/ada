@@ -36,7 +36,7 @@ namespace ada::checkers {
 
 constexpr bool is_digit(char x) noexcept { return (x >= '0') & (x <= '9'); }
 
-constexpr bool is_ipv4_number_char(char x) noexcept {
+ada_really_inline constexpr bool is_ipv4_number_char(char x) noexcept {
   const unsigned char c = static_cast<unsigned char>(x);
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
          (c >= 'A' && c <= 'F') || c == 'x' || c == 'X';
