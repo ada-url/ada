@@ -1,12 +1,13 @@
 /**
- * @file url_ip-inl.h
+ * @file url_ip_helpers.h
  * @brief Shared IPv4/IPv6 parsing helpers used by url and url_aggregator.
  *
- * Not part of the public API. Defined inline so the single-TU amalgamation
- * (ada.cpp) can include them from multiple translation-unit sources once.
+ * Internal to src/ and not part of the public header surface. Defined inline
+ * so the single-TU amalgamation (ada.cpp) can include them from multiple
+ * translation-unit sources once.
  */
-#ifndef ADA_URL_IP_INL_H
-#define ADA_URL_IP_INL_H
+#ifndef ADA_URL_IP_HELPERS_H
+#define ADA_URL_IP_HELPERS_H
 
 #include "ada/common_defs.h"
 
@@ -463,4 +464,4 @@ ada_really_inline bool parse_ipv6_address(
 
 }  // namespace ada::detail
 
-#endif  // ADA_URL_IP_INL_H
+#endif  // ADA_URL_IP_HELPERS_H

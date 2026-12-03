@@ -8,7 +8,7 @@
 #include "ada/url_components-inl.h"
 #include "ada/url_aggregator.h"
 #include "ada/url_aggregator-inl.h"
-#include "ada/url_ip-inl.h"
+#include "url_ip_helpers.h"
 
 #include <algorithm>
 #include <array>
