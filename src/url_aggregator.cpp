@@ -21,24 +21,6 @@
 #include <string_view>
 #include <utility>
 
-namespace {
-
-ada_really_inline void apply_shifted_non_scheme_offsets(
-    ada::url_components& components, uint32_t new_difference) {
-  components.username_end += new_difference;
-  components.host_start += new_difference;
-  components.host_end += new_difference;
-  components.pathname_start += new_difference;
-  if (components.search_start != ada::url_components::omitted) {
-    components.search_start += new_difference;
-  }
-  if (components.hash_start != ada::url_components::omitted) {
-    components.hash_start += new_difference;
-  }
-}
-
-}  // namespace
-
 namespace ada {
 template <bool has_state_override>
 [[nodiscard]] ada_really_inline bool url_aggregator::parse_scheme_with_colon(
@@ -50,48 +32,40 @@ template <bool has_state_override>
   input.remove_suffix(1);
   auto parsed_type = ada::scheme::get_scheme_type(input);
   const bool is_input_special = (parsed_type != ada::scheme::NOT_SPECIAL);
+
+  auto validate_override = [&](bool new_is_special,
+                               bool new_is_file) noexcept -> bool {
+    // If url's scheme is a special scheme and buffer is not a special scheme,
+    // or vice versa, then return.
+    if (is_special() != new_is_special) {
+      return false;
+    }
+    // If url includes credentials or has a non-null port, and buffer is
+    // "file", then return.
+    if ((has_credentials() || components.port != url_components::omitted) &&
+        new_is_file) {
+      return false;
+    }
+    // If url's scheme is "file" and its host is an empty host, then return.
+    if (type == ada::scheme::type::FILE &&
+        components.host_start == components.host_end) {
+      return false;
+    }
+    return true;
+  };
+
   /**
    * In the common case, we will immediately recognize a special scheme (e.g.,
-   *http, https), in which case, we can go really fast.
+   * http, https), in which case, we can go really fast.
    **/
   if (is_input_special) {  // fast path!!!
     if constexpr (has_state_override) {
-      // If url's scheme is not a special scheme and buffer is a special scheme,
-      // then return.
-      if (is_special() != is_input_special) {
-        return false;
-      }
-
-      // If url includes credentials or has a non-null port, and buffer is
-      // "file", then return.
-      if ((has_credentials() || components.port != url_components::omitted) &&
-          parsed_type == ada::scheme::type::FILE) {
-        return false;
-      }
-
-      // If url's scheme is "file" and its host is an empty host, then return.
-      // An empty host is the empty string.
-      if (type == ada::scheme::type::FILE &&
-          components.host_start == components.host_end) {
+      if (!validate_override(true, parsed_type == ada::scheme::type::FILE)) {
         return false;
       }
     }
-
     type = parsed_type;
     set_scheme_from_view_with_colon(input_with_colon);
-
-    if constexpr (has_state_override) {
-      // This is uncommon.
-      uint16_t urls_scheme_port = get_special_port();
-
-      if (urls_scheme_port) {
-        // If url's port is url's scheme's default port, then set url's port to
-        // null.
-        if (components.port == urls_scheme_port) {
-          clear_port();
-        }
-      }
-    }
   } else {  // slow path
     std::string _buffer(input);
     // Next function is only valid if the input is ASCII and returns false
@@ -104,42 +78,19 @@ template <bool has_state_override>
       // parser) leave the URL unchanged. The setter contract is
       // "true on success, false if the scheme is invalid" -- the fast path
       // above already returns false here, so the slow path must agree.
-
-      // If url's scheme is a special scheme and buffer is not a special scheme,
-      // then return. If url's scheme is not a special scheme and buffer is a
-      // special scheme, then return.
-      if (is_special() != ada::scheme::is_special(_buffer)) {
-        return false;
-      }
-
-      // If url includes credentials or has a non-null port, and buffer is
-      // "file", then return.
-      if ((has_credentials() || components.port != url_components::omitted) &&
-          _buffer == "file") {
-        return false;
-      }
-
-      // If url's scheme is "file" and its host is an empty host, then return.
-      // An empty host is the empty string.
-      if (type == ada::scheme::type::FILE &&
-          components.host_start == components.host_end) {
+      if (!validate_override(ada::scheme::is_special(_buffer),
+                             _buffer == "file")) {
         return false;
       }
     }
 
     set_scheme(_buffer);
+  }
 
-    if constexpr (has_state_override) {
-      // This is uncommon.
-      uint16_t urls_scheme_port = get_special_port();
-
-      if (urls_scheme_port) {
-        // If url's port is url's scheme's default port, then set url's port to
-        // null.
-        if (components.port == urls_scheme_port) {
-          clear_port();
-        }
-      }
+  if constexpr (has_state_override) {
+    uint16_t urls_scheme_port = get_special_port();
+    if (urls_scheme_port && components.port == urls_scheme_port) {
+      clear_port();
     }
   }
   ADA_ASSERT_TRUE(validate());
@@ -163,7 +114,7 @@ inline void url_aggregator::copy_scheme(const url_aggregator& u) {
     return;
   }
 
-  apply_shifted_non_scheme_offsets(components, new_difference);
+  detail::shift_non_scheme_offsets(components, new_difference);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -187,7 +138,7 @@ inline void url_aggregator::set_scheme_from_view_with_colon(
   }
   components.protocol_end += new_difference;
 
-  apply_shifted_non_scheme_offsets(components, new_difference);
+  detail::shift_non_scheme_offsets(components, new_difference);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -209,7 +160,7 @@ inline void url_aggregator::set_scheme(std::string_view new_scheme) {
   }
   components.protocol_end = uint32_t(new_scheme.size() + 1);
 
-  apply_shifted_non_scheme_offsets(components, new_difference);
+  detail::shift_non_scheme_offsets(components, new_difference);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -387,13 +338,7 @@ bool url_aggregator::set_pathname(const std::string_view input) {
   parse_path(input);
   if (get_pathname().starts_with("//") && !has_authority() && !has_dash_dot()) {
     buffer.insert(components.pathname_start, "/.");
-    components.pathname_start += 2;
-    if (components.search_start != url_components::omitted) {
-      components.search_start += 2;
-    }
-    if (components.hash_start != url_components::omitted) {
-      components.hash_start += 2;
-    }
+    detail::shift_from_pathname(components, 2);
   }
   if (saved_url && buffer.size() > ada::get_max_input_length()) {
     *this = std::move(*saved_url);
@@ -1071,45 +1016,28 @@ bool url_aggregator::set_hostname(const std::string_view input) {
     answer.append("\",\n");
   }
 
-  auto convert_offset_to_string = [](uint32_t offset) -> std::string {
-    if (offset == url_components::omitted) {
-      return "null";
-    } else {
-      return std::to_string(offset);
-    }
+  const std::pair<const char*, uint32_t> offset_fields[] = {
+      {"protocol_end", components.protocol_end},
+      {"username_end", components.username_end},
+      {"host_start", components.host_start},
+      {"host_end", components.host_end},
+      {"port", components.port},
+      {"pathname_start", components.pathname_start},
+      {"search_start", components.search_start},
+      {"hash_start", components.hash_start},
   };
-
-  answer.append("\t\"protocol_end\":");
-  answer.append(convert_offset_to_string(components.protocol_end));
-  answer.append(",\n");
-
-  answer.append("\t\"username_end\":");
-  answer.append(convert_offset_to_string(components.username_end));
-  answer.append(",\n");
-
-  answer.append("\t\"host_start\":");
-  answer.append(convert_offset_to_string(components.host_start));
-  answer.append(",\n");
-
-  answer.append("\t\"host_end\":");
-  answer.append(convert_offset_to_string(components.host_end));
-  answer.append(",\n");
-
-  answer.append("\t\"port\":");
-  answer.append(convert_offset_to_string(components.port));
-  answer.append(",\n");
-
-  answer.append("\t\"pathname_start\":");
-  answer.append(convert_offset_to_string(components.pathname_start));
-  answer.append(",\n");
-
-  answer.append("\t\"search_start\":");
-  answer.append(convert_offset_to_string(components.search_start));
-  answer.append(",\n");
-
-  answer.append("\t\"hash_start\":");
-  answer.append(convert_offset_to_string(components.hash_start));
-  answer.append("\n}");
+  for (size_t i = 0; i < std::size(offset_fields); ++i) {
+    const auto& [name, offset] = offset_fields[i];
+    answer.append("\t\"");
+    answer.append(name);
+    answer.append("\":");
+    if (offset == url_components::omitted) {
+      answer.append("null");
+    } else {
+      answer.append(std::to_string(offset));
+    }
+    answer.append(i + 1 < std::size(offset_fields) ? ",\n" : "\n}");
+  }
 
   return answer;
 }
@@ -1231,129 +1159,54 @@ bool url_aggregator::parse_opaque_host(std::string_view input) {
   answer.append(buffer);
   answer.append(" [");
   answer.append(std::to_string(buffer.size()));
-  answer.append(" bytes]");
-  answer.append("\n");
-  // first line
-  std::string line1;
-  line1.resize(buffer.size(), ' ');
-  if (components.hash_start != url_components::omitted) {
-    line1[components.hash_start] = '|';
-  }
-  if (components.search_start != url_components::omitted) {
-    line1[components.search_start] = '|';
-  }
-  if (components.pathname_start != buffer.size()) {
-    line1[components.pathname_start] = '|';
-  }
-  if (components.host_end != buffer.size()) {
-    line1[components.host_end] = '|';
-  }
-  if (components.host_start != buffer.size()) {
-    line1[components.host_start] = '|';
-  }
-  if (components.username_end != buffer.size()) {
-    line1[components.username_end] = '|';
-  }
-  if (components.protocol_end != buffer.size()) {
-    line1[components.protocol_end] = '|';
+  answer.append(" bytes]\n");
+
+  struct component_marker {
+    uint32_t offset;
+    const char* name;
+    bool optional;
+    bool print_offset;
+  };
+  const component_marker markers[] = {
+      {components.hash_start, "hash_start", true, false},
+      {components.search_start, "search_start", true, true},
+      {components.pathname_start, "pathname_start", false, true},
+      {components.host_end, "host_end", false, true},
+      {components.host_start, "host_start", false, true},
+      {components.username_end, "username_end", false, true},
+      {components.protocol_end, "protocol_end", false, true},
+  };
+  auto is_drawn = [&](const component_marker& m) {
+    return m.optional ? (m.offset != url_components::omitted)
+                      : (m.offset != buffer.size());
+  };
+
+  std::string line1(buffer.size(), ' ');
+  for (const auto& m : markers) {
+    if (is_drawn(m) && m.offset < line1.size()) {
+      line1[m.offset] = '|';
+    }
   }
   answer.append(line1);
-  answer.append("\n");
+  answer.push_back('\n');
 
-  std::string line2 = line1;
-  if (components.hash_start != url_components::omitted) {
-    line2[components.hash_start] = '`';
-    line1[components.hash_start] = ' ';
-
-    for (size_t i = components.hash_start + 1; i < line2.size(); i++) {
-      line2[i] = '-';
+  for (const auto& m : markers) {
+    if (is_drawn(m) && m.offset < line1.size()) {
+      std::string line = line1;
+      line[m.offset] = '`';
+      line1[m.offset] = ' ';
+      for (size_t i = m.offset + 1; i < line.size(); i++) {
+        line[i] = '-';
+      }
+      line.push_back(' ');
+      line.append(m.name);
+      if (m.print_offset) {
+        line.push_back(' ');
+        line.append(std::to_string(m.offset));
+      }
+      answer.append(line);
+      answer.push_back('\n');
     }
-    line2.append(" hash_start");
-    answer.append(line2);
-    answer.append("\n");
-  }
-
-  std::string line3 = line1;
-  if (components.search_start != url_components::omitted) {
-    line3[components.search_start] = '`';
-    line1[components.search_start] = ' ';
-
-    for (size_t i = components.search_start + 1; i < line3.size(); i++) {
-      line3[i] = '-';
-    }
-    line3.append(" search_start ");
-    line3.append(std::to_string(components.search_start));
-    answer.append(line3);
-    answer.append("\n");
-  }
-
-  std::string line4 = line1;
-  if (components.pathname_start != buffer.size()) {
-    line4[components.pathname_start] = '`';
-    line1[components.pathname_start] = ' ';
-    for (size_t i = components.pathname_start + 1; i < line4.size(); i++) {
-      line4[i] = '-';
-    }
-    line4.append(" pathname_start ");
-    line4.append(std::to_string(components.pathname_start));
-    answer.append(line4);
-    answer.append("\n");
-  }
-
-  std::string line5 = line1;
-  if (components.host_end != buffer.size()) {
-    line5[components.host_end] = '`';
-    line1[components.host_end] = ' ';
-
-    for (size_t i = components.host_end + 1; i < line5.size(); i++) {
-      line5[i] = '-';
-    }
-    line5.append(" host_end ");
-    line5.append(std::to_string(components.host_end));
-    answer.append(line5);
-    answer.append("\n");
-  }
-
-  std::string line6 = line1;
-  if (components.host_start != buffer.size()) {
-    line6[components.host_start] = '`';
-    line1[components.host_start] = ' ';
-
-    for (size_t i = components.host_start + 1; i < line6.size(); i++) {
-      line6[i] = '-';
-    }
-    line6.append(" host_start ");
-    line6.append(std::to_string(components.host_start));
-    answer.append(line6);
-    answer.append("\n");
-  }
-
-  std::string line7 = line1;
-  if (components.username_end != buffer.size()) {
-    line7[components.username_end] = '`';
-    line1[components.username_end] = ' ';
-
-    for (size_t i = components.username_end + 1; i < line7.size(); i++) {
-      line7[i] = '-';
-    }
-    line7.append(" username_end ");
-    line7.append(std::to_string(components.username_end));
-    answer.append(line7);
-    answer.append("\n");
-  }
-
-  std::string line8 = line1;
-  if (components.protocol_end != buffer.size()) {
-    line8[components.protocol_end] = '`';
-    line1[components.protocol_end] = ' ';
-
-    for (size_t i = components.protocol_end + 1; i < line8.size(); i++) {
-      line8[i] = '-';
-    }
-    line8.append(" protocol_end ");
-    line8.append(std::to_string(components.protocol_end));
-    answer.append(line8);
-    answer.append("\n");
   }
 
   if (components.hash_start == url_components::omitted) {
@@ -1362,20 +1215,19 @@ bool url_aggregator::parse_opaque_host(std::string_view input) {
   if (components.search_start == url_components::omitted) {
     answer.append("note: search omitted\n");
   }
-  if (components.protocol_end > buffer.size()) {
-    answer.append("warning: protocol_end overflows\n");
-  }
-  if (components.username_end > buffer.size()) {
-    answer.append("warning: username_end overflows\n");
-  }
-  if (components.host_start > buffer.size()) {
-    answer.append("warning: host_start overflows\n");
-  }
-  if (components.host_end > buffer.size()) {
-    answer.append("warning: host_end overflows\n");
-  }
-  if (components.pathname_start > buffer.size()) {
-    answer.append("warning: pathname_start overflows\n");
+  const std::pair<uint32_t, const char*> overflow_checks[] = {
+      {components.protocol_end, "protocol_end"},
+      {components.username_end, "username_end"},
+      {components.host_start, "host_start"},
+      {components.host_end, "host_end"},
+      {components.pathname_start, "pathname_start"},
+  };
+  for (const auto& [offset, name] : overflow_checks) {
+    if (offset > buffer.size()) {
+      answer.append("warning: ");
+      answer.append(name);
+      answer.append(" overflows\n");
+    }
   }
   return answer;
 }
@@ -1385,13 +1237,7 @@ void url_aggregator::delete_dash_dot() {
   ADA_ASSERT_TRUE(validate());
   ADA_ASSERT_TRUE(has_dash_dot());
   buffer.erase(components.host_end, 2);
-  components.pathname_start -= 2;
-  if (components.search_start != url_components::omitted) {
-    components.search_start -= 2;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start -= 2;
-  }
+  detail::shift_from_pathname(components, 0u - 2u);
   ADA_ASSERT_TRUE(validate());
   ADA_ASSERT_TRUE(!has_dash_dot());
 }

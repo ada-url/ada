@@ -78,53 +78,37 @@ template <bool has_state_override>
 ada_really_inline bool url::parse_scheme(const std::string_view input) {
   auto parsed_type = ada::scheme::get_scheme_type(input);
   bool is_input_special = (parsed_type != ada::scheme::NOT_SPECIAL);
+  auto validate_override = [&](bool new_is_special,
+                               bool new_is_file) noexcept -> bool {
+    if (is_special() != new_is_special) {
+      return false;
+    }
+    if ((has_credentials() || port.has_value()) && new_is_file) {
+      return false;
+    }
+    if (type == ada::scheme::type::FILE && host.has_value() && host->empty()) {
+      return false;
+    }
+    return true;
+  };
+
   /**
    * In the common case, we will immediately recognize a special scheme (e.g.,
-   *http, https), in which case, we can go really fast.
+   * http, https), in which case, we can go really fast.
    **/
   if (is_input_special) {  // fast path!!!
     if constexpr (has_state_override) {
-      // If url's scheme is not a special scheme and buffer is a special scheme,
-      // then return.
-      if (is_special() != is_input_special) {
-        return false;
-      }
-
-      // If url includes credentials or has a non-null port, and buffer is
-      // "file", then return.
-      if ((has_credentials() || port.has_value()) &&
-          parsed_type == ada::scheme::type::FILE) {
-        return false;
-      }
-
-      // If url's scheme is "file" and its host is an empty host, then return.
-      // An empty host is the empty string.
-      if (type == ada::scheme::type::FILE && host.has_value() &&
-          host->empty()) {
+      if (!validate_override(true, parsed_type == ada::scheme::type::FILE)) {
         return false;
       }
     }
 
     type = parsed_type;
-
-    if constexpr (has_state_override) {
-      // This is uncommon.
-      uint16_t urls_scheme_port = get_special_port();
-
-      if (urls_scheme_port) {
-        // If url's port is url's scheme's default port, then set url's port to
-        // null.
-        if (port.has_value() && *port == urls_scheme_port) {
-          port = std::nullopt;
-        }
-      }
-    }
   } else {  // slow path
     std::string _buffer(input);
     // Next function is only valid if the input is ASCII and returns false
     // otherwise, but it seems that we always have ascii content so we do not
     // need to check the return value.
-    // bool is_ascii =
     unicode::to_lower_ascii(_buffer.data(), _buffer.size());
 
     if constexpr (has_state_override) {
@@ -132,41 +116,19 @@ ada_really_inline bool url::parse_scheme(const std::string_view input) {
       // parser) leave the URL unchanged. The setter contract is
       // "true on success, false if the scheme is invalid" -- the fast path
       // above already returns false here, so the slow path must agree.
-
-      // If url's scheme is a special scheme and buffer is not a special scheme,
-      // then return. If url's scheme is not a special scheme and buffer is a
-      // special scheme, then return.
-      if (is_special() != ada::scheme::is_special(_buffer)) {
-        return false;
-      }
-
-      // If url includes credentials or has a non-null port, and buffer is
-      // "file", then return.
-      if ((has_credentials() || port.has_value()) && _buffer == "file") {
-        return false;
-      }
-
-      // If url's scheme is "file" and its host is an empty host, then return.
-      // An empty host is the empty string.
-      if (type == ada::scheme::type::FILE && host.has_value() &&
-          host->empty()) {
+      if (!validate_override(ada::scheme::is_special(_buffer),
+                             _buffer == "file")) {
         return false;
       }
     }
 
     set_scheme(std::move(_buffer));
+  }
 
-    if constexpr (has_state_override) {
-      // This is uncommon.
-      uint16_t urls_scheme_port = get_special_port();
-
-      if (urls_scheme_port) {
-        // If url's port is url's scheme's default port, then set url's port to
-        // null.
-        if (port.has_value() && *port == urls_scheme_port) {
-          port = std::nullopt;
-        }
-      }
+  if constexpr (has_state_override) {
+    uint16_t urls_scheme_port = get_special_port();
+    if (urls_scheme_port && port.has_value() && *port == urls_scheme_port) {
+      port = std::nullopt;
     }
   }
 

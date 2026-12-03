@@ -23,6 +23,50 @@
 
 namespace ada {
 
+namespace detail {
+
+ada_really_inline constexpr void shift_search_and_hash(
+    url_components& components, uint32_t delta) noexcept {
+  if (components.search_start != url_components::omitted) {
+    components.search_start += delta;
+  }
+  if (components.hash_start != url_components::omitted) {
+    components.hash_start += delta;
+  }
+}
+
+ada_really_inline constexpr void shift_from_pathname(url_components& components,
+                                                     uint32_t delta) noexcept {
+  components.pathname_start += delta;
+  shift_search_and_hash(components, delta);
+}
+
+ada_really_inline constexpr void shift_from_host_end(url_components& components,
+                                                     uint32_t delta) noexcept {
+  components.host_end += delta;
+  shift_from_pathname(components, delta);
+}
+
+ada_really_inline constexpr void shift_non_scheme_offsets(
+    url_components& components, uint32_t delta) noexcept {
+  components.username_end += delta;
+  components.host_start += delta;
+  shift_from_host_end(components, delta);
+}
+
+ada_really_inline constexpr uint32_t pathname_end(
+    const url_components& components, size_t buffer_size) noexcept {
+  if (components.search_start != url_components::omitted) {
+    return components.search_start;
+  }
+  if (components.hash_start != url_components::omitted) {
+    return components.hash_start;
+  }
+  return static_cast<uint32_t>(buffer_size);
+}
+
+}  // namespace detail
+
 inline void url_aggregator::update_base_authority(
     std::string_view base_buffer, const ada::url_components& base) {
   std::string_view input = base_buffer.substr(
@@ -72,14 +116,7 @@ inline void url_aggregator::update_base_authority(
     buffer.insert(components.host_start, "@");
     diff++;
   }
-  components.host_end += diff;
-  components.pathname_start += diff;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += diff;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += diff;
-  }
+  detail::shift_from_host_end(components, diff);
 }
 
 inline void url_aggregator::update_unencoded_base_hash(std::string_view input) {
@@ -145,27 +182,15 @@ inline void url_aggregator::update_base_hostname(const std::string_view input) {
     buffer.insert(components.host_start, "@");
     new_difference++;
   }
-  components.host_end += new_difference;
-  components.pathname_start += new_difference;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += new_difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += new_difference;
-  }
+  detail::shift_from_host_end(components, new_difference);
   ADA_ASSERT_TRUE(validate());
 }
 
 [[nodiscard]] ada_really_inline uint32_t
 url_aggregator::get_pathname_length() const noexcept {
   ada_log("url_aggregator::get_pathname_length");
-  uint32_t ending_index = uint32_t(buffer.size());
-  if (components.search_start != url_components::omitted) {
-    ending_index = components.search_start;
-  } else if (components.hash_start != url_components::omitted) {
-    ending_index = components.hash_start;
-  }
-  return ending_index - components.pathname_start;
+  return detail::pathname_end(components, buffer.size()) -
+         components.pathname_start;
 }
 
 [[nodiscard]] ada_really_inline bool url_aggregator::is_at_path()
@@ -282,24 +307,13 @@ inline void url_aggregator::update_base_pathname(const std::string_view input) {
     // size is greater than 1, then append U+002F (/) followed by U+002E (.) to
     // output.
     buffer.insert(components.pathname_start, "/.");
-    components.pathname_start += 2;
-    if (components.search_start != url_components::omitted) {
-      components.search_start += 2;
-    }
-    if (components.hash_start != url_components::omitted) {
-      components.hash_start += 2;
-    }
+    detail::shift_from_pathname(components, 2);
   }
 
   uint32_t difference = replace_and_resize(
       components.pathname_start,
       components.pathname_start + get_pathname_length(), input);
-  if (components.search_start != url_components::omitted) {
-    components.search_start += difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += difference;
-  }
+  detail::shift_search_and_hash(components, difference);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -313,20 +327,9 @@ inline void url_aggregator::append_base_pathname(const std::string_view input) {
   std::string path_expected(get_pathname());
   path_expected.append(input);
 #endif  // ADA_DEVELOPMENT_CHECKS
-  uint32_t ending_index = uint32_t(buffer.size());
-  if (components.search_start != url_components::omitted) {
-    ending_index = components.search_start;
-  } else if (components.hash_start != url_components::omitted) {
-    ending_index = components.hash_start;
-  }
+  uint32_t ending_index = detail::pathname_end(components, buffer.size());
   buffer.insert(ending_index, input);
-
-  if (components.search_start != url_components::omitted) {
-    components.search_start += uint32_t(input.size());
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += uint32_t(input.size());
-  }
+  detail::shift_search_and_hash(components, uint32_t(input.size()));
 #if ADA_DEVELOPMENT_CHECKS
   std::string path_after = std::string(get_pathname());
   ADA_ASSERT_EQUAL(
@@ -363,14 +366,7 @@ inline void url_aggregator::update_base_username(const std::string_view input) {
     diff--;
   }
 
-  components.host_end += diff;
-  components.pathname_start += diff;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += diff;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += diff;
-  }
+  detail::shift_from_host_end(components, diff);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -401,14 +397,7 @@ inline void url_aggregator::append_base_username(const std::string_view input) {
     difference++;
   }
 
-  components.host_end += difference;
-  components.pathname_start += difference;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += difference;
-  }
+  detail::shift_from_host_end(components, difference);
 #if ADA_DEVELOPMENT_CHECKS
   std::string username_after(get_username());
   ADA_ASSERT_EQUAL(
@@ -428,14 +417,7 @@ constexpr void url_aggregator::clear_password() {
   uint32_t diff = components.host_start - components.username_end;
   buffer.erase(components.username_end, diff);
   components.host_start -= diff;
-  components.host_end -= diff;
-  components.pathname_start -= diff;
-  if (components.search_start != url_components::omitted) {
-    components.search_start -= diff;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start -= diff;
-  }
+  detail::shift_from_host_end(components, 0u - diff);
 }
 
 inline void url_aggregator::update_base_password(const std::string_view input) {
@@ -479,14 +461,7 @@ inline void url_aggregator::update_base_password(const std::string_view input) {
     difference++;
   }
 
-  components.host_end += difference;
-  components.pathname_start += difference;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += difference;
-  }
+  detail::shift_from_host_end(components, difference);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -525,14 +500,7 @@ inline void url_aggregator::append_base_password(const std::string_view input) {
     difference++;
   }
 
-  components.host_end += difference;
-  components.pathname_start += difference;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += difference;
-  }
+  detail::shift_from_host_end(components, difference);
 #if ADA_DEVELOPMENT_CHECKS
   std::string password_after(get_password());
   ADA_ASSERT_EQUAL(
@@ -561,13 +529,7 @@ inline void url_aggregator::update_base_port(uint32_t input) {
   }
 
   buffer.insert(components.host_end, value);
-  components.pathname_start += difference;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += difference;
-  }
+  detail::shift_from_pathname(components, difference);
   components.port = input;
   ADA_ASSERT_TRUE(validate());
 }
@@ -580,13 +542,7 @@ inline void url_aggregator::clear_port() {
   }
   uint32_t length = components.pathname_start - components.host_end;
   buffer.erase(components.host_end, length);
-  components.pathname_start -= length;
-  if (components.search_start != url_components::omitted) {
-    components.search_start -= length;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start -= length;
-  }
+  detail::shift_from_pathname(components, 0u - length);
   components.port = url_components::omitted;
   ADA_ASSERT_TRUE(validate());
 }
@@ -641,12 +597,7 @@ inline void url_aggregator::clear_hash() {
 constexpr void url_aggregator::clear_pathname() {
   ada_log("url_aggregator::clear_pathname");
   ADA_ASSERT_TRUE(validate());
-  uint32_t ending_index = uint32_t(buffer.size());
-  if (components.search_start != url_components::omitted) {
-    ending_index = components.search_start;
-  } else if (components.hash_start != url_components::omitted) {
-    ending_index = components.hash_start;
-  }
+  uint32_t ending_index = detail::pathname_end(components, buffer.size());
   uint32_t pathname_length = ending_index - components.pathname_start;
   buffer.erase(components.pathname_start, pathname_length);
   uint32_t difference = pathname_length;
@@ -657,12 +608,7 @@ constexpr void url_aggregator::clear_pathname() {
     buffer.erase(components.host_end, 2);
     difference += 2;
   }
-  if (components.search_start != url_components::omitted) {
-    components.search_start -= difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start -= difference;
-  }
+  detail::shift_search_and_hash(components, 0u - difference);
   ada_log("url_aggregator::clear_pathname completed, running checks...");
 #if ADA_DEVELOPMENT_CHECKS
   ADA_ASSERT_EQUAL(get_pathname(), "",
@@ -691,13 +637,7 @@ constexpr void url_aggregator::clear_hostname() {
   }
   buffer.erase(start, hostname_length);
   components.host_end = start;
-  components.pathname_start -= hostname_length;
-  if (components.search_start != url_components::omitted) {
-    components.search_start -= hostname_length;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start -= hostname_length;
-  }
+  detail::shift_from_pathname(components, 0u - hostname_length);
 #if ADA_DEVELOPMENT_CHECKS
   ADA_ASSERT_EQUAL(get_hostname(), "",
                    "hostname should have been cleared on buffer=" + buffer +
@@ -759,16 +699,7 @@ inline void ada::url_aggregator::add_authority_slashes_if_needed() {
   // Optimization opportunity: in many cases, the "//" is part of the input and
   // the insert could be fused with another insert.
   buffer.insert(components.protocol_end, "//");
-  components.username_end += 2;
-  components.host_start += 2;
-  components.host_end += 2;
-  components.pathname_start += 2;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += 2;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += 2;
-  }
+  detail::shift_non_scheme_offsets(components, 2);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -915,16 +846,7 @@ constexpr void url_aggregator::set_protocol_as_file() {
   components.protocol_end = 5;
 
   // Update the rest of the components.
-  components.username_end += new_difference;
-  components.host_start += new_difference;
-  components.host_end += new_difference;
-  components.pathname_start += new_difference;
-  if (components.search_start != url_components::omitted) {
-    components.search_start += new_difference;
-  }
-  if (components.hash_start != url_components::omitted) {
-    components.hash_start += new_difference;
-  }
+  detail::shift_non_scheme_offsets(components, new_difference);
   ADA_ASSERT_TRUE(validate());
 }
 
@@ -1104,13 +1026,8 @@ constexpr void url_aggregator::set_protocol_as_file() {
           components.pathname_start, " buffer.size() = ", buffer.size(),
           " components.search_start = ", components.search_start,
           " components.hash_start = ", components.hash_start);
-  auto ending_index = uint32_t(buffer.size());
-  if (components.search_start != url_components::omitted) {
-    ending_index = components.search_start;
-  } else if (components.hash_start != url_components::omitted) {
-    ending_index = components.hash_start;
-  }
-  return helpers::substring(buffer, components.pathname_start, ending_index);
+  return helpers::substring(buffer, components.pathname_start,
+                            detail::pathname_end(components, buffer.size()));
 }
 
 inline std::ostream& operator<<(std::ostream& out,
