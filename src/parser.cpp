@@ -2347,6 +2347,7 @@ result_type parse_url_impl(std::string_view user_input,
             }
           }
 
+          url.host_type = base_url->host_type;
           url.has_opaque_path = base_url->has_opaque_path;
 
           // If c is U+003F (?), then set url's query to the empty string, and
@@ -2411,6 +2412,7 @@ result_type parse_url_impl(std::string_view user_input,
             url.update_host_to_base_host(base_url->get_hostname());
             url.update_base_port(base_url->retrieve_base_port());
           }
+          url.host_type = base_url->host_type;
           state = state::PATH;
           break;
         }
@@ -2680,6 +2682,7 @@ result_type parse_url_impl(std::string_view user_input,
             } else {
               url.update_host_to_base_host(base_url->get_host());
             }
+            url.host_type = base_url->host_type;
             // If the code point substring from pointer to the end of input does
             // not start with a Windows drive letter and base's path[0] is a
             // normalized Windows drive letter, then append base's path[0] to
@@ -2797,6 +2800,7 @@ result_type parse_url_impl(std::string_view user_input,
               url.update_base_search(s.empty() ? std::string_view("?") : s);
             }
           }
+          url.host_type = base_url->host_type;
           url.has_opaque_path = base_url->has_opaque_path;
 
           // If c is U+003F (?), then set url's query to the empty string and

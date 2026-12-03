@@ -129,6 +129,7 @@ ada_really_inline uint32_t url_aggregator::replace_and_resize(
 }
 
 inline void url_aggregator::update_base_hostname(const std::string_view input) {
+  host_type = DEFAULT;
   ada_log("url_aggregator::update_base_hostname ", input, " [", input.size(),
           " bytes], buffer is '", buffer, "' [", buffer.size(), " bytes]");
   ADA_ASSERT_TRUE(validate());
@@ -674,6 +675,7 @@ constexpr void url_aggregator::clear_pathname() {
 }
 
 constexpr void url_aggregator::clear_hostname() {
+  host_type = DEFAULT;
   ada_log("url_aggregator::clear_hostname");
   ADA_ASSERT_TRUE(validate());
   if (!has_authority()) {
