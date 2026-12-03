@@ -4,7 +4,7 @@
  *
  * An address is 7-15 chars, so its first 8 chars (head) always hold "A.B."
  * and its last 8 (tail) always hold ".C.D": the table has a low half indexed
- * by the head and a high half indexed by the tail. The pext masks keep only
+ * by the head and a high half indexed by the tail. The index masks keep only
  * bits that tell digits from dots, so each half's index says where its dots
  * are: 9 shapes (1-3 digits per octet) among 32 indices. An entry is 16 B: a
  * pshufb pattern moving each digit to a fixed lane for pmaddubsw, and a
@@ -105,7 +105,9 @@ constexpr entry high_entry(size_t c_digits, size_t d_digits) noexcept {
   return e;
 }
 
-// _pext_u64 isn't constexpr on every compiler.
+// Reference bit gather (what BMI2 pext computes), used to build the table.
+// The parser's dot_index (checkers-inl.h) is checked against it at compile
+// time.
 constexpr size_t pext(const char* chars, uint64_t mask) noexcept {
   uint64_t word = 0;
   for (size_t i = 0; i < 8; ++i) {
