@@ -5,6 +5,7 @@
 #ifndef ADA_URL_PATTERN_HELPERS_INL_H
 #define ADA_URL_PATTERN_HELPERS_INL_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -15,6 +16,7 @@
 
 #include "ada/common_defs.h"
 #include "ada/expected.h"
+#include "ada/scheme-inl.h"
 #include "ada/url_pattern_helpers.h"
 #include "ada/implementation.h"
 
@@ -186,100 +188,62 @@ constexpr bool constructor_string_parser<regex_provider>::is_protocol_suffix()
 template <url_pattern_regex::regex_concept regex_provider>
 void constructor_string_parser<regex_provider>::change_state(State new_state,
                                                              size_t skip) {
-  // If parser's state is not "init", not "authority", and not "done", then set
-  // parser's result[parser's state] to the result of running make a component
-  // string given parser.
+  // Record the finished component string for states that map directly to a
+  // URLPatternInit field.
   if (state != State::INIT && state != State::AUTHORITY &&
       state != State::DONE) {
     auto value = make_component_string();
-    // TODO: Simplify this.
     switch (state) {
-      case State::PROTOCOL: {
-        result.protocol = value;
+      case State::PROTOCOL:
+        result.protocol = std::move(value);
         break;
-      }
-      case State::USERNAME: {
-        result.username = value;
+      case State::USERNAME:
+        result.username = std::move(value);
         break;
-      }
-      case State::PASSWORD: {
-        result.password = value;
+      case State::PASSWORD:
+        result.password = std::move(value);
         break;
-      }
-      case State::HOSTNAME: {
-        result.hostname = value;
+      case State::HOSTNAME:
+        result.hostname = std::move(value);
         break;
-      }
-      case State::PORT: {
-        result.port = value;
+      case State::PORT:
+        result.port = std::move(value);
         break;
-      }
-      case State::PATHNAME: {
-        result.pathname = value;
+      case State::PATHNAME:
+        result.pathname = std::move(value);
         break;
-      }
-      case State::SEARCH: {
-        result.search = value;
+      case State::SEARCH:
+        result.search = std::move(value);
         break;
-      }
-      case State::HASH: {
-        result.hash = value;
+      case State::HASH:
+        result.hash = std::move(value);
         break;
-      }
       default:
         ada::unreachable();
     }
   }
 
-  // If parser's state is not "init" and new state is not "done", then:
+  // State enumerators follow the URL component order (INIT < PROTOCOL < ... <
+  // HASH < DONE), so skipped intermediate components can be defaulted with
+  // range checks.
   if (state != State::INIT && new_state != State::DONE) {
-    // If parser's state is "protocol", "authority", "username", or "password";
-    // new state is "port", "pathname", "search", or "hash"; and parser's
-    // result["hostname"] does not exist, then set parser's result["hostname"]
-    // to the empty string.
-    if ((state == State::PROTOCOL || state == State::AUTHORITY ||
-         state == State::USERNAME || state == State::PASSWORD) &&
-        (new_state == State::PORT || new_state == State::PATHNAME ||
-         new_state == State::SEARCH || new_state == State::HASH) &&
-        !result.hostname)
+    if (state <= State::PASSWORD && new_state >= State::PORT &&
+        !result.hostname) {
       result.hostname = "";
-  }
-
-  // If parser's state is "protocol", "authority", "username", "password",
-  // "hostname", or "port"; new state is "search" or "hash"; and parser's
-  // result["pathname"] does not exist, then:
-  if ((state == State::PROTOCOL || state == State::AUTHORITY ||
-       state == State::USERNAME || state == State::PASSWORD ||
-       state == State::HOSTNAME || state == State::PORT) &&
-      (new_state == State::SEARCH || new_state == State::HASH) &&
-      !result.pathname) {
-    if (protocol_matches_a_special_scheme_flag) {
-      result.pathname = "/";
-    } else {
-      // Otherwise, set parser's result["pathname"] to the empty string.
-      result.pathname = "";
+    }
+    if (state <= State::PORT && new_state >= State::SEARCH &&
+        !result.pathname) {
+      result.pathname = protocol_matches_a_special_scheme_flag ? "/" : "";
+    }
+    if (state <= State::PATHNAME && new_state == State::HASH &&
+        !result.search) {
+      result.search = "";
     }
   }
 
-  // If parser's state is "protocol", "authority", "username", "password",
-  // "hostname", "port", or "pathname"; new state is "hash"; and parser's
-  // result["search"] does not exist, then set parser's result["search"] to
-  // the empty string.
-  if ((state == State::PROTOCOL || state == State::AUTHORITY ||
-       state == State::USERNAME || state == State::PASSWORD ||
-       state == State::HOSTNAME || state == State::PORT ||
-       state == State::PATHNAME) &&
-      new_state == State::HASH && !result.search) {
-    result.search = "";
-  }
-
-  // Set parser's state to new state.
   state = new_state;
-  // Increment parser's token index by skip.
   token_index += skip;
-  // Set parser's component start to parser's token index.
   component_start = token_index;
-  // Set parser's token increment to 0.
   token_increment = 0;
 }
 
@@ -389,37 +353,25 @@ constexpr void Tokenizer::get_next_code_point() {
     ada_log("Tokenizer::get_next_code_point four bytes");
   }
 
-  // Invalid leading bytes that still match a multi-byte prefix.
-  if ((number_bytes == 2 && first_byte < 0xC2) ||
-      (number_bytes == 4 && first_byte > 0xF4)) {
+  auto mark_invalid = [&]() noexcept {
     invalid_code_point = true;
     code_point = first_byte;
     next_index = initial_index + 1;
-    return;
-  }
+  };
 
-  // Invalid leading byte (e.g., continuation byte outside a sequence).
-  if (number_bytes == 0) {
-    invalid_code_point = true;
-    code_point = first_byte;
-    next_index = initial_index + 1;
-    return;
-  }
-
-  // Truncated UTF-8 sequence.
-  if (number_bytes + next_index > input.size()) {
-    invalid_code_point = true;
-    code_point = first_byte;
-    next_index = initial_index + 1;
+  // Invalid leading byte (continuation byte, overlong 2-byte, > U+10FFFF) or
+  // truncated UTF-8 sequence.
+  if (number_bytes == 0 || (number_bytes == 2 && first_byte < 0xC2) ||
+      (number_bytes == 4 && first_byte > 0xF4) ||
+      number_bytes + next_index > input.size()) {
+    mark_invalid();
     return;
   }
 
   for (size_t i = 1 + next_index; i < number_bytes + next_index; ++i) {
     unsigned char byte = input[i];
     if ((byte & 0xC0) != 0x80) {
-      invalid_code_point = true;
-      code_point = first_byte;
-      next_index = initial_index + 1;
+      mark_invalid();
       return;
     }
     ada_log("Tokenizer::get_next_code_point read byte=", uint32_t(byte));
@@ -841,31 +793,21 @@ tl::expected<std::vector<url_pattern_part>, errors> parse_pattern_string(
 template <url_pattern_regex::regex_concept regex_provider>
 bool protocol_component_matches_special_scheme(
     url_pattern_component<regex_provider>& component) {
-  // Optimization: Use fast_test for simple patterns to avoid regex overhead
   switch (component.type) {
     case url_pattern_component_type::EMPTY:
-      // Empty pattern can't match any special scheme
       return false;
     case url_pattern_component_type::EXACT_MATCH:
-      // Direct string comparison for exact match patterns
-      return component.exact_match_value == "http" ||
-             component.exact_match_value == "https" ||
-             component.exact_match_value == "ws" ||
-             component.exact_match_value == "wss" ||
-             component.exact_match_value == "ftp" ||
-             component.exact_match_value == "file";
+      return scheme::is_special(component.exact_match_value);
     case url_pattern_component_type::FULL_WILDCARD:
-      // Full wildcard matches everything including special schemes
       return true;
-    case url_pattern_component_type::REGEXP:
-      // Fall back to regex matching for complex patterns
-      auto& regex = component.regexp;
-      return regex_provider::regex_match("http", regex) ||
-             regex_provider::regex_match("https", regex) ||
-             regex_provider::regex_match("ws", regex) ||
-             regex_provider::regex_match("wss", regex) ||
-             regex_provider::regex_match("ftp", regex) ||
-             regex_provider::regex_match("file", regex);
+    case url_pattern_component_type::REGEXP: {
+      static constexpr std::string_view special_schemes[] = {
+          "http", "https", "ws", "wss", "ftp", "file"};
+      return std::ranges::any_of(
+          special_schemes, [&](std::string_view candidate) {
+            return regex_provider::regex_match(candidate, component.regexp);
+          });
+    }
   }
   ada::unreachable();
 }

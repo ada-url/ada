@@ -60,129 +60,77 @@ tl::expected<url_pattern_init, errors> url_pattern_init::process(
     }
     base_url = std::move(*parsing_result);
 
-    // If init["protocol"] does not exist, then set result["protocol"] to the
-    // result of processing a base URL string given baseURL's scheme and type.
-    if (!init.protocol.has_value()) {
-      ADA_ASSERT_TRUE(base_url.has_value());
+    auto inherit_from_base = [&]() {
+      if (init.protocol) return;
       std::string_view base_url_protocol = base_url->get_protocol();
       if (base_url_protocol.ends_with(":")) base_url_protocol.remove_suffix(1);
       result.protocol =
           url_pattern_helpers::process_base_url_string(base_url_protocol, type);
-    }
 
-    // If type is not "pattern" and init contains none of "protocol",
-    // "hostname", "port" and "username", then set result["username"] to the
-    // result of processing a base URL string given baseURL's username and type.
-    if (type != process_type::pattern && !init.protocol && !init.hostname &&
-        !init.port && !init.username) {
-      result.username = url_pattern_helpers::process_base_url_string(
-          base_url->get_username(), type);
-    }
+      if (init.hostname) return;
+      result.hostname = url_pattern_helpers::process_base_url_string(
+          base_url->get_hostname(), type);
 
-    // TODO: Optimization opportunity: Merge this with the previous check.
-    // If type is not "pattern" and init contains none of "protocol",
-    // "hostname", "port", "username" and "password", then set
-    // result["password"] to the result of processing a base URL string given
-    // baseURL's password and type.
-    if (type != process_type::pattern && !init.protocol && !init.hostname &&
-        !init.port && !init.username && !init.password) {
-      result.password = url_pattern_helpers::process_base_url_string(
-          base_url->get_password(), type);
-    }
-
-    // If init contains neither "protocol" nor "hostname", then:
-    if (!init.protocol && !init.hostname) {
-      // Let baseHost be baseURL's host.
-      // If baseHost is null, then set baseHost to the empty string.
-      auto base_host = base_url->get_hostname();
-      // Set result["hostname"] to the result of processing a base URL string
-      // given baseHost and type.
-      result.hostname =
-          url_pattern_helpers::process_base_url_string(base_host, type);
-    }
-
-    // If init contains none of "protocol", "hostname", and "port", then:
-    if (!init.protocol && !init.hostname && !init.port) {
-      // If baseURL's port is null, then set result["port"] to the empty string.
-      // Otherwise, set result["port"] to baseURL's port, serialized.
+      if (init.port) return;
       result.port = base_url->get_port();
-    }
 
-    // If init contains none of "protocol", "hostname", "port", and "pathname",
-    // then set result["pathname"] to the result of processing a base URL string
-    // given the result of URL path serializing baseURL and type.
-    if (!init.protocol && !init.hostname && !init.port && !init.pathname) {
+      if (type != process_type::pattern && !init.username) {
+        result.username = url_pattern_helpers::process_base_url_string(
+            base_url->get_username(), type);
+        if (!init.password) {
+          result.password = url_pattern_helpers::process_base_url_string(
+              base_url->get_password(), type);
+        }
+      }
+
+      if (init.pathname) return;
       result.pathname = url_pattern_helpers::process_base_url_string(
           base_url->get_pathname(), type);
-    }
 
-    // If init contains none of "protocol", "hostname", "port", "pathname", and
-    // "search", then:
-    if (!init.protocol && !init.hostname && !init.port && !init.pathname &&
-        !init.search) {
-      // Let baseQuery be baseURL's query. get_search() carries the leading "?"
-      // delimiter, but the spec inherits the query itself, so drop it.
+      if (init.search) return;
+      // get_search() carries the leading "?" delimiter, which the spec strips.
       std::string_view base_query = base_url->get_search();
       if (base_query.starts_with("?")) base_query.remove_prefix(1);
-      // Set result["search"] to the result of processing a base URL string
-      // given baseQuery and type.
       result.search =
           url_pattern_helpers::process_base_url_string(base_query, type);
-    }
 
-    // If init contains none of "protocol", "hostname", "port", "pathname",
-    // "search", and "hash", then:
-    if (!init.protocol && !init.hostname && !init.port && !init.pathname &&
-        !init.search && !init.hash) {
-      // Let baseFragment be baseURL's fragment. get_hash() carries the leading
-      // "#" delimiter, but the spec inherits the fragment itself, so drop it.
+      if (init.hash) return;
+      // get_hash() carries the leading "#" delimiter, which the spec strips.
       std::string_view base_fragment = base_url->get_hash();
       if (base_fragment.starts_with("#")) base_fragment.remove_prefix(1);
-      // Set result["hash"] to the result of processing a base URL string given
-      // baseFragment and type.
       result.hash =
           url_pattern_helpers::process_base_url_string(base_fragment, type);
-    }
+    };
+    inherit_from_base();
   }
 
-  // If init["protocol"] exists, then set result["protocol"] to the result of
-  // process protocol for init given init["protocol"] and type.
-  if (init.protocol) {
-    auto process_result = process_protocol(*init.protocol, type);
+  auto apply_component = [&](const std::optional<std::string>& source,
+                             std::optional<std::string>& target,
+                             auto process_fn) -> std::optional<errors> {
+    if (!source) return std::nullopt;
+    auto process_result = process_fn(*source, type);
     if (!process_result) {
-      return tl::unexpected(process_result.error());
+      return process_result.error();
     }
-    result.protocol = std::move(*process_result);
-  }
+    target = std::move(*process_result);
+    return std::nullopt;
+  };
 
-  // If init["username"] exists, then set result["username"] to the result of
-  // process username for init given init["username"] and type.
-  if (init.username.has_value()) {
-    auto process_result = process_username(*init.username, type);
-    if (!process_result) {
-      return tl::unexpected(process_result.error());
-    }
-    result.username = std::move(*process_result);
+  if (auto err =
+          apply_component(init.protocol, result.protocol, process_protocol)) {
+    return tl::unexpected(*err);
   }
-
-  // If init["password"] exists, then set result["password"] to the result of
-  // process password for init given init["password"] and type.
-  if (init.password.has_value()) {
-    auto process_result = process_password(*init.password, type);
-    if (!process_result) {
-      return tl::unexpected(process_result.error());
-    }
-    result.password = std::move(*process_result);
+  if (auto err =
+          apply_component(init.username, result.username, process_username)) {
+    return tl::unexpected(*err);
   }
-
-  // If init["hostname"] exists, then set result["hostname"] to the result of
-  // process hostname for init given init["hostname"] and type.
-  if (init.hostname.has_value()) {
-    auto process_result = process_hostname(*init.hostname, type);
-    if (!process_result) {
-      return tl::unexpected(process_result.error());
-    }
-    result.hostname = std::move(*process_result);
+  if (auto err =
+          apply_component(init.password, result.password, process_password)) {
+    return tl::unexpected(*err);
+  }
+  if (auto err =
+          apply_component(init.hostname, result.hostname, process_hostname)) {
+    return tl::unexpected(*err);
   }
 
   // If init["port"] exists, then set result["port"] to the result of process
@@ -243,24 +191,11 @@ tl::expected<url_pattern_init, errors> url_pattern_init::process(
     result.pathname = std::move(*pathname_processing_result);
   }
 
-  // If init["search"] exists then set result["search"] to the result of process
-  // search for init given init["search"] and type.
-  if (init.search) {
-    auto process_result = process_search(*init.search, type);
-    if (!process_result) {
-      return tl::unexpected(process_result.error());
-    }
-    result.search = std::move(*process_result);
+  if (auto err = apply_component(init.search, result.search, process_search)) {
+    return tl::unexpected(*err);
   }
-
-  // If init["hash"] exists then set result["hash"] to the result of process
-  // hash for init given init["hash"] and type.
-  if (init.hash) {
-    auto process_result = process_hash(*init.hash, type);
-    if (!process_result) {
-      return tl::unexpected(process_result.error());
-    }
-    result.hash = std::move(*process_result);
+  if (auto err = apply_component(init.hash, result.hash, process_hash)) {
+    return tl::unexpected(*err);
   }
   // Return result.
   return result;

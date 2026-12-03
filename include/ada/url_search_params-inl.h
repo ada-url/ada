@@ -182,81 +182,52 @@ inline void url_search_params::remove(const std::string_view key,
 inline void url_search_params::sort() {
   // Keys are expected to be valid UTF-8, but percent_decode can produce
   // arbitrary byte sequences. Handle truncated/invalid sequences gracefully.
-  std::ranges::stable_sort(params, [](const key_value_pair& lhs,
-                                      const key_value_pair& rhs) {
-    size_t i = 0, j = 0;
-    uint32_t low_surrogate1 = 0, low_surrogate2 = 0;
-    while ((i < lhs.first.size() || low_surrogate1 != 0) &&
-           (j < rhs.first.size() || low_surrogate2 != 0)) {
-      uint32_t codePoint1 = 0, codePoint2 = 0;
-
-      if (low_surrogate1 != 0) {
-        codePoint1 = low_surrogate1;
-        low_surrogate1 = 0;
-      } else {
-        uint8_t c1 = uint8_t(lhs.first[i]);
-        if (c1 > 0x7F && c1 <= 0xDF && i + 1 < lhs.first.size()) {
-          codePoint1 = ((c1 & 0x1F) << 6) | (uint8_t(lhs.first[i + 1]) & 0x3F);
-          i += 2;
-        } else if (c1 > 0xDF && c1 <= 0xEF && i + 2 < lhs.first.size()) {
-          codePoint1 = ((c1 & 0x0F) << 12) |
-                       ((uint8_t(lhs.first[i + 1]) & 0x3F) << 6) |
-                       (uint8_t(lhs.first[i + 2]) & 0x3F);
-          i += 3;
-        } else if (c1 > 0xEF && c1 <= 0xF7 && i + 3 < lhs.first.size()) {
-          codePoint1 = ((c1 & 0x07) << 18) |
-                       ((uint8_t(lhs.first[i + 1]) & 0x3F) << 12) |
-                       ((uint8_t(lhs.first[i + 2]) & 0x3F) << 6) |
-                       (uint8_t(lhs.first[i + 3]) & 0x3F);
-          i += 4;
-
-          codePoint1 -= 0x10000;
-          uint16_t high_surrogate = uint16_t(0xD800 + (codePoint1 >> 10));
-          low_surrogate1 = uint16_t(0xDC00 + (codePoint1 & 0x3FF));
-          codePoint1 = high_surrogate;
-        } else {
-          // ASCII (c1 <= 0x7F) or truncated/invalid UTF-8: treat as raw byte
-          codePoint1 = c1;
-          i++;
-        }
-      }
-
-      if (low_surrogate2 != 0) {
-        codePoint2 = low_surrogate2;
-        low_surrogate2 = 0;
-      } else {
-        uint8_t c2 = uint8_t(rhs.first[j]);
-        if (c2 > 0x7F && c2 <= 0xDF && j + 1 < rhs.first.size()) {
-          codePoint2 = ((c2 & 0x1F) << 6) | (uint8_t(rhs.first[j + 1]) & 0x3F);
-          j += 2;
-        } else if (c2 > 0xDF && c2 <= 0xEF && j + 2 < rhs.first.size()) {
-          codePoint2 = ((c2 & 0x0F) << 12) |
-                       ((uint8_t(rhs.first[j + 1]) & 0x3F) << 6) |
-                       (uint8_t(rhs.first[j + 2]) & 0x3F);
-          j += 3;
-        } else if (c2 > 0xEF && c2 <= 0xF7 && j + 3 < rhs.first.size()) {
-          codePoint2 = ((c2 & 0x07) << 18) |
-                       ((uint8_t(rhs.first[j + 1]) & 0x3F) << 12) |
-                       ((uint8_t(rhs.first[j + 2]) & 0x3F) << 6) |
-                       (uint8_t(rhs.first[j + 3]) & 0x3F);
-          j += 4;
-          codePoint2 -= 0x10000;
-          uint16_t high_surrogate = uint16_t(0xD800 + (codePoint2 >> 10));
-          low_surrogate2 = uint16_t(0xDC00 + (codePoint2 & 0x3FF));
-          codePoint2 = high_surrogate;
-        } else {
-          // ASCII (c2 <= 0x7F) or truncated/invalid UTF-8: treat as raw byte
-          codePoint2 = c2;
-          j++;
-        }
-      }
-
-      if (codePoint1 != codePoint2) {
-        return (codePoint1 < codePoint2);
-      }
+  auto next_utf16_unit = [](std::string_view s, size_t& idx,
+                            uint32_t& low_surrogate) noexcept -> uint32_t {
+    if (low_surrogate != 0) {
+      uint32_t cp = low_surrogate;
+      low_surrogate = 0;
+      return cp;
     }
-    return (j < rhs.first.size() || low_surrogate2 != 0);
-  });
+    uint8_t c = uint8_t(s[idx]);
+    if (c > 0x7F && c <= 0xDF && idx + 1 < s.size()) {
+      uint32_t cp = ((c & 0x1F) << 6) | (uint8_t(s[idx + 1]) & 0x3F);
+      idx += 2;
+      return cp;
+    }
+    if (c > 0xDF && c <= 0xEF && idx + 2 < s.size()) {
+      uint32_t cp = ((c & 0x0F) << 12) | ((uint8_t(s[idx + 1]) & 0x3F) << 6) |
+                    (uint8_t(s[idx + 2]) & 0x3F);
+      idx += 3;
+      return cp;
+    }
+    if (c > 0xEF && c <= 0xF7 && idx + 3 < s.size()) {
+      uint32_t cp = ((c & 0x07) << 18) | ((uint8_t(s[idx + 1]) & 0x3F) << 12) |
+                    ((uint8_t(s[idx + 2]) & 0x3F) << 6) |
+                    (uint8_t(s[idx + 3]) & 0x3F);
+      idx += 4;
+      cp -= 0x10000;
+      low_surrogate = uint16_t(0xDC00 + (cp & 0x3FF));
+      return uint16_t(0xD800 + (cp >> 10));
+    }
+    // ASCII (c <= 0x7F) or truncated/invalid UTF-8: treat as raw byte
+    idx++;
+    return c;
+  };
+  std::ranges::stable_sort(
+      params, [&](const key_value_pair& lhs, const key_value_pair& rhs) {
+        size_t i = 0, j = 0;
+        uint32_t low_surrogate1 = 0, low_surrogate2 = 0;
+        while ((i < lhs.first.size() || low_surrogate1 != 0) &&
+               (j < rhs.first.size() || low_surrogate2 != 0)) {
+          uint32_t cp1 = next_utf16_unit(lhs.first, i, low_surrogate1);
+          uint32_t cp2 = next_utf16_unit(rhs.first, j, low_surrogate2);
+          if (cp1 != cp2) {
+            return cp1 < cp2;
+          }
+        }
+        return (j < rhs.first.size() || low_surrogate2 != 0);
+      });
 }
 
 inline url_search_params_keys_iter url_search_params::get_keys() {

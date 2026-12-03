@@ -302,20 +302,7 @@ tl::expected<std::string, errors> canonicalize_username(
 
 tl::expected<std::string, errors> canonicalize_password(
     std::string_view input) {
-  // If value is the empty string, return value.
-  if (input.empty()) [[unlikely]] {
-    return "";
-  }
-  // Percent-encode the input using the userinfo percent-encode set.
-  size_t idx = ada::unicode::percent_encode_index(
-      input, character_sets::USERINFO_PERCENT_ENCODE);
-  if (idx == input.size()) {
-    // No encoding needed, return input as-is
-    return std::string(input);
-  }
-  // Percent-encode from the first character that needs encoding
-  return ada::unicode::percent_encode(
-      input, character_sets::USERINFO_PERCENT_ENCODE, idx);
+  return canonicalize_username(input);
 }
 
 tl::expected<std::string, errors> canonicalize_hostname(
@@ -432,9 +419,9 @@ tl::expected<std::string, errors> canonicalize_port(
 
 tl::expected<std::string, errors> canonicalize_port_with_protocol(
     std::string_view port_value, std::string_view protocol) {
-  // If portValue is the empty string, return portValue.
-  if (port_value.empty()) [[unlikely]] {
-    return "";
+  auto port = canonicalize_port(port_value);
+  if (!port || port->empty()) {
+    return port;
   }
 
   // Handle empty or trailing colon in protocol
@@ -444,50 +431,17 @@ tl::expected<std::string, errors> canonicalize_port_with_protocol(
     protocol.remove_suffix(1);
   }
 
-  // Remove ASCII tab or newline characters
-  std::string trimmed(port_value);
-  helpers::remove_ascii_tab_or_newline(trimmed);
-
-  if (trimmed.empty()) {
-    return "";
-  }
-
-  // Input should start with a digit character
-  if (!unicode::is_ascii_digit(trimmed.front())) {
-    return tl::unexpected(errors::type_error);
-  }
-
-  // Find the first non-digit character
-  auto first_non_digit =
-      std::ranges::find_if_not(trimmed, unicode::is_ascii_digit);
-  std::string_view digits_to_parse =
-      std::string_view(trimmed.data(), first_non_digit - trimmed.begin());
-
-  // Parse the port number
-  uint16_t parsed_port{};
-  // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
-  auto result = std::from_chars(digits_to_parse.data(),
-                                digits_to_parse.data() + digits_to_parse.size(),
-                                parsed_port);
-
-  if (result.ec == std::errc::result_out_of_range) {
-    return tl::unexpected(errors::type_error);
-  }
-
-  if (result.ec == std::errc()) {
-    // Check if this is the default port for the scheme
-    uint16_t default_port = scheme::get_special_port(protocol);
-
-    // If it's the default port for a special scheme, return empty string
-    if (default_port != 0 && default_port == parsed_port) {
+  uint16_t default_port = scheme::get_special_port(protocol);
+  if (default_port != 0) {
+    uint16_t parsed_port{};
+    // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+    auto result = std::from_chars(port->data(), port->data() + port->size(),
+                                  parsed_port);
+    if (result.ec == std::errc() && parsed_port == default_port) {
       return "";
     }
-
-    // Successfully parsed, return as string
-    return std::to_string(parsed_port);
   }
-
-  return tl::unexpected(errors::type_error);
+  return port;
 }
 
 tl::expected<std::string, errors> canonicalize_pathname(
@@ -558,60 +512,42 @@ tl::expected<std::string, errors> canonicalize_opaque_pathname(
       value, character_sets::C0_CONTROL_PERCENT_ENCODE);
 }
 
-tl::expected<std::string, errors> canonicalize_search(std::string_view input) {
-  // If value is the empty string, return value.
+namespace {
+
+tl::expected<std::string, errors> canonicalize_trimmed_percent_encoded(
+    std::string_view input, const uint8_t* character_set) {
   if (input.empty()) [[unlikely]] {
     return "";
   }
+  std::string new_value(input);
+  helpers::remove_ascii_tab_or_newline(new_value);
+  if (new_value.empty()) {
+    return "";
+  }
+  size_t idx = ada::unicode::percent_encode_index(new_value, character_set);
+  if (idx == new_value.size()) {
+    return new_value;
+  }
+  return ada::unicode::percent_encode(new_value, character_set, idx);
+}
+
+}  // namespace
+
+tl::expected<std::string, errors> canonicalize_search(std::string_view input) {
   // A leading '?' is a valid query code point here: it is the caller (process a
   // search) that removes a single delimiter, not this step, which mirrors the
   // basic URL parser's query state.
-  std::string new_value(input);
-  // Remove ASCII tab or newline characters
-  helpers::remove_ascii_tab_or_newline(new_value);
-
-  if (new_value.empty()) {
-    return "";
-  }
-
   // The spec's dummy URL is special, so use the special-query set.
-  size_t idx = ada::unicode::percent_encode_index(
-      new_value, character_sets::SPECIAL_QUERY_PERCENT_ENCODE);
-  if (idx == new_value.size()) {
-    // No encoding needed
-    return new_value;
-  }
-  // Percent-encode from the first character that needs encoding
-  return ada::unicode::percent_encode(
-      new_value, character_sets::SPECIAL_QUERY_PERCENT_ENCODE, idx);
+  return canonicalize_trimmed_percent_encoded(
+      input, character_sets::SPECIAL_QUERY_PERCENT_ENCODE);
 }
 
 tl::expected<std::string, errors> canonicalize_hash(std::string_view input) {
-  // If value is the empty string, return value.
-  if (input.empty()) [[unlikely]] {
-    return "";
-  }
   // A leading '#' is a valid fragment code point here: it is the caller
   // (process a hash) that removes a single delimiter, not this step, which
   // mirrors the basic URL parser's fragment state.
-  std::string new_value(input);
-  // Remove ASCII tab or newline characters
-  helpers::remove_ascii_tab_or_newline(new_value);
-
-  if (new_value.empty()) {
-    return "";
-  }
-
-  // Percent-encode using FRAGMENT_PERCENT_ENCODE
-  size_t idx = ada::unicode::percent_encode_index(
-      new_value, character_sets::FRAGMENT_PERCENT_ENCODE);
-  if (idx == new_value.size()) {
-    // No encoding needed
-    return new_value;
-  }
-  // Percent-encode from the first character that needs encoding
-  return ada::unicode::percent_encode(
-      new_value, character_sets::FRAGMENT_PERCENT_ENCODE, idx);
+  return canonicalize_trimmed_percent_encoded(
+      input, character_sets::FRAGMENT_PERCENT_ENCODE);
 }
 
 tl::expected<std::vector<token>, errors> tokenize(std::string_view input,
@@ -772,180 +708,95 @@ tl::expected<std::vector<token>, errors> tokenize(std::string_view input,
 
     // If tokenizer's code point is U+0028 (():
     if (tokenizer.code_point == '(') {
-      // Let depth be 1.
       size_t depth = 1;
-      // Let regexp position be tokenizer's next index.
       auto regexp_position = tokenizer.next_index;
-      // Let regexp start be regexp position.
       auto regexp_start = regexp_position;
-      // Let error be false.
       bool error = false;
 
-      // While regexp position is less than tokenizer's input's code point
-      // length:
+      auto fail_regexp = [&](size_t next_pos,
+                             size_t value_pos) -> std::optional<errors> {
+        error = true;
+        return tokenizer.process_tokenizing_error(next_pos, value_pos);
+      };
+
       while (regexp_position < tokenizer.input.size()) {
-        // Run seek and get the next code point given tokenizer and regexp
-        // position.
         tokenizer.seek_and_get_next_code_point(regexp_position);
         if (tokenizer.had_invalid_code_point()) {
-          if (auto process_error = tokenizer.process_tokenizing_error(
-                  tokenizer.next_index, regexp_position)) {
-            return tl::unexpected(*process_error);
+          if (auto err = fail_regexp(tokenizer.next_index, regexp_position)) {
+            return tl::unexpected(*err);
           }
-          error = true;
           break;
         }
 
-        // TODO: Optimization opportunity: The next 2 if statements can be
-        // merged. If the result of running is ASCII given tokenizer's code
-        // point is false:
-        if (!unicode::is_ascii(tokenizer.code_point)) {
-          // Run process a tokenizing error given tokenizer, regexp start, and
-          // tokenizer's index.
-          if (auto process_error = tokenizer.process_tokenizing_error(
-                  regexp_start, tokenizer.index)) {
-            return tl::unexpected(*process_error);
+        if (!unicode::is_ascii(tokenizer.code_point) ||
+            (regexp_position == regexp_start && tokenizer.code_point == '?')) {
+          if (auto err = fail_regexp(regexp_start, tokenizer.index)) {
+            return tl::unexpected(*err);
           }
-          // Set error to true.
-          error = true;
           break;
         }
 
-        // If regexp position equals regexp start and tokenizer's code point is
-        // U+003F (?):
-        if (regexp_position == regexp_start && tokenizer.code_point == '?') {
-          // Run process a tokenizing error given tokenizer, regexp start, and
-          // tokenizer's index.
-          if (auto process_error = tokenizer.process_tokenizing_error(
-                  regexp_start, tokenizer.index)) {
-            return tl::unexpected(*process_error);
-          }
-          // Set error to true;
-          error = true;
-          break;
-        }
-
-        // If tokenizer's code point is U+005C (\):
         if (tokenizer.code_point == '\\') {
-          // If regexp position equals tokenizer's input's code point length - 1
           if (regexp_position == tokenizer.input.size() - 1) {
-            // Run process a tokenizing error given tokenizer, regexp start, and
-            // tokenizer's index.
-            if (auto process_error = tokenizer.process_tokenizing_error(
-                    regexp_start, tokenizer.index)) {
-              return tl::unexpected(*process_error);
+            if (auto err = fail_regexp(regexp_start, tokenizer.index)) {
+              return tl::unexpected(*err);
             }
-            // Set error to true.
-            error = true;
             break;
           }
-          // Run get the next code point given tokenizer.
           auto escaped_index = tokenizer.next_index;
           tokenizer.get_next_code_point();
           if (tokenizer.had_invalid_code_point()) {
-            if (auto process_error = tokenizer.process_tokenizing_error(
-                    tokenizer.next_index, escaped_index)) {
-              return tl::unexpected(*process_error);
+            if (auto err = fail_regexp(tokenizer.next_index, escaped_index)) {
+              return tl::unexpected(*err);
             }
-            error = true;
             break;
           }
-          // If the result of running is ASCII given tokenizer's code point is
-          // false:
           if (!unicode::is_ascii(tokenizer.code_point)) {
-            // Run process a tokenizing error given tokenizer, regexp start, and
-            // tokenizer's index.
-            if (auto process_error = tokenizer.process_tokenizing_error(
-                    regexp_start, tokenizer.index);
-                process_error.has_value()) {
-              return tl::unexpected(*process_error);
+            if (auto err = fail_regexp(regexp_start, tokenizer.index)) {
+              return tl::unexpected(*err);
             }
-            // Set error to true.
-            error = true;
             break;
           }
-          // Set regexp position to tokenizer's next index.
           regexp_position = tokenizer.next_index;
           continue;
         }
 
-        // If tokenizer's code point is U+0029 ()):
         if (tokenizer.code_point == ')') {
-          // Decrement depth by 1.
           depth--;
-          // If depth is 0:
           if (depth == 0) {
-            // Set regexp position to tokenizer's next index.
             regexp_position = tokenizer.next_index;
-            // Break.
             break;
           }
         } else if (tokenizer.code_point == '(') {
-          // Otherwise if tokenizer's code point is U+0028 (():
-          // Increment depth by 1.
           depth++;
-          // If regexp position equals tokenizer's input's code point length -
-          // 1:
           if (regexp_position == tokenizer.input.size() - 1) {
-            // Run process a tokenizing error given tokenizer, regexp start, and
-            // tokenizer's index.
-            if (auto process_error = tokenizer.process_tokenizing_error(
-                    regexp_start, tokenizer.index)) {
-              return tl::unexpected(*process_error);
+            if (auto err = fail_regexp(regexp_start, tokenizer.index)) {
+              return tl::unexpected(*err);
             }
-            // Set error to true.
-            error = true;
             break;
           }
-          // Let temporary position be tokenizer's next index.
           auto temporary_position = tokenizer.next_index;
-          // Run get the next code point given tokenizer.
           tokenizer.get_next_code_point();
           if (tokenizer.had_invalid_code_point()) {
-            if (auto process_error = tokenizer.process_tokenizing_error(
-                    tokenizer.next_index, temporary_position)) {
-              return tl::unexpected(*process_error);
+            if (auto err =
+                    fail_regexp(tokenizer.next_index, temporary_position)) {
+              return tl::unexpected(*err);
             }
-            error = true;
             break;
           }
-          // If tokenizer's code point is not U+003F (?):
           if (tokenizer.code_point != '?') {
-            // Run process a tokenizing error given tokenizer, regexp start, and
-            // tokenizer's index.
-            if (auto process_error = tokenizer.process_tokenizing_error(
-                    regexp_start, tokenizer.index)) {
-              return tl::unexpected(*process_error);
+            if (auto err = fail_regexp(regexp_start, tokenizer.index)) {
+              return tl::unexpected(*err);
             }
-            // Set error to true.
-            error = true;
             break;
           }
-          // Set tokenizer's next index to temporary position.
           tokenizer.next_index = temporary_position;
         }
-        // Set regexp position to tokenizer's next index.
         regexp_position = tokenizer.next_index;
       }
 
-      // If error is true continue.
       if (error) continue;
-      // If depth is not zero:
-      if (depth != 0) {
-        // Run process a tokenizing error given tokenizer, regexp start, and
-        // tokenizer's index.
-        if (auto process_error = tokenizer.process_tokenizing_error(
-                regexp_start, tokenizer.index)) {
-          return tl::unexpected(*process_error);
-        }
-        continue;
-      }
-      // Let regexp length be regexp position - regexp start - 1.
-      auto regexp_length = regexp_position - regexp_start - 1;
-      // If regexp length is zero:
-      if (regexp_length == 0) {
-        // Run process a tokenizing error given tokenizer, regexp start, and
-        // tokenizer's index.
+      if (depth != 0 || regexp_position - regexp_start - 1 == 0) {
         if (auto process_error = tokenizer.process_tokenizing_error(
                 regexp_start, tokenizer.index)) {
           ada_log("process_tokenizing_error failed");
@@ -953,8 +804,7 @@ tl::expected<std::vector<token>, errors> tokenize(std::string_view input,
         }
         continue;
       }
-      // Run add a token given tokenizer, "regexp", regexp position, regexp
-      // start, and regexp length.
+      auto regexp_length = regexp_position - regexp_start - 1;
       tokenizer.add_token(token_type::REGEXP, regexp_position, regexp_start,
                           regexp_length);
       continue;
@@ -982,37 +832,6 @@ constexpr std::array<uint8_t, 256> escape_pattern_table = []() consteval {
   return out;
 }();
 
-constexpr bool should_escape_pattern_char(char c) {
-  return escape_pattern_table[static_cast<uint8_t>(c)];
-}
-}  // namespace
-
-std::string escape_pattern_string(std::string_view input) {
-  ada_log("escape_pattern_string called with input=", input);
-  if (input.empty()) [[unlikely]] {
-    return "";
-  }
-  // Assert: input is an ASCII string.
-  ADA_ASSERT_TRUE(ada::idna::is_ascii(input));
-  // Let result be the empty string.
-  std::string result{};
-  // Reserve extra space for potential escapes
-  result.reserve(input.size() * 2);
-
-  // While index is less than input's length:
-  for (const char c : input) {
-    if (should_escape_pattern_char(c)) {
-      // Append U+005C (\) to the end of result.
-      result.push_back('\\');
-    }
-    // Append c to the end of result.
-    result.push_back(c);
-  }
-  // Return result.
-  return result;
-}
-
-namespace {
 constexpr std::array<uint8_t, 256> escape_regexp_table = []() consteval {
   std::array<uint8_t, 256> out{};
   for (auto& c : {'.', '+', '*', '?', '^', '$', '{', '}', '(', ')', '[', ']',
@@ -1022,28 +841,31 @@ constexpr std::array<uint8_t, 256> escape_regexp_table = []() consteval {
   return out;
 }();
 
-constexpr bool should_escape_regexp_char(char c) {
-  return escape_regexp_table[(uint8_t)c];
+std::string escape_string_with_table(std::string_view input,
+                                     const std::array<uint8_t, 256>& table) {
+  if (input.empty()) [[unlikely]] {
+    return "";
+  }
+  ADA_ASSERT_TRUE(idna::is_ascii(input));
+  std::string result{};
+  result.reserve(input.size() * 2);
+  for (const char c : input) {
+    if (table[static_cast<uint8_t>(c)]) {
+      result.push_back('\\');
+    }
+    result.push_back(c);
+  }
+  return result;
 }
 }  // namespace
 
+std::string escape_pattern_string(std::string_view input) {
+  ada_log("escape_pattern_string called with input=", input);
+  return escape_string_with_table(input, escape_pattern_table);
+}
+
 std::string escape_regexp_string(std::string_view input) {
-  // Assert: input is an ASCII string.
-  ADA_ASSERT_TRUE(idna::is_ascii(input));
-  // Let result be the empty string.
-  std::string result{};
-  // Reserve extra space for potential escapes (worst case: all chars escaped)
-  result.reserve(input.size() * 2);
-  for (const char c : input) {
-    if (should_escape_regexp_char(c)) {
-      // Avoid temporary string allocation - directly append characters
-      result.push_back('\\');
-      result.push_back(c);
-    } else {
-      result.push_back(c);
-    }
-  }
-  return result;
+  return escape_string_with_table(input, escape_regexp_table);
 }
 
 std::string process_base_url_string(std::string_view input,
