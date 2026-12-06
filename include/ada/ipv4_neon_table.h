@@ -5,97 +5,47 @@
  * The NEON counterpart of ipv4_hybrid_table.h, with the same idea: an address
  * is 7-15 chars, so its first 8 chars (head) always hold "A.B." and its last 8
  * (tail) always hold "C.D" plus the dot before C. The low half of the table is
- * indexed by the head, the high half by the tail, and each index says where
- * the dots are: 9 shapes (1-3 digits per octet) among 32 indices. An entry is
- * 16 B: a tbl pattern moving each char to a fixed lane, and a per-lane offset
- * (sub) for the range check, 1 on leading digits to reject leading zeros and
- * the dot's value on dot lanes.
+ * indexed by the head, the high half by the tail. dot_index keeps bit 4 of
+ * chars 1-6 (set on digits, clear on dots) and hashes it with one multiply,
+ * with the mask and multiplier of ipv4_hybrid_table.h: the 9 shapes of a half
+ * (1-3 digits per octet) land on distinct indices among 16. An entry is 16 B:
+ * a tbl pattern moving each char to a fixed lane, and a per-lane offset (sub)
+ * for the range check, 1 on leading digits to reject leading zeros and the
+ * dot's value on dot lanes.
  *
- * The layout differs from the AVX2 one. After the tbl, each octet owns four
- * lanes, hundreds, tens, ones and its dot, with D in lanes 0-3, C in 4-7, B in
- * 8-11 and A in 12-15: the high half fills lanes 0-7 and the low half lanes
- * 8-15, so the pattern is the two halves' 8 bytes side by side. tbl zeroes
- * any lane whose index is 16 or more, where pshufb looks only at bit 7 and
- * the low 4 bits, so the pattern bytes cannot carry anything else: each
- * half's share of the address length sits in its own byte array instead, with
- * a sentinel at indices no shape reaches.
+ * The layout is the AVX2 one: once the parser interleaves the halves two bytes
+ * at a time (high first), the ones of D, C, B, A fill lanes 0-3, the tens
+ * lanes 4-7, the hundreds lanes 8-11 and the dots of C, A and B lanes 12, 14
+ * and 15. tbl zeroes any lane whose index is 16 or more, where pshufb looks
+ * only at bit 7 and the low 4 bits, so the pattern bytes cannot carry anything
+ * else: each half's share of the address length sits in its own byte array
+ * instead, with a sentinel at indices no shape reaches.
  */
 #ifndef ADA_IPV4_NEON_TABLE_H
 #define ADA_IPV4_NEON_TABLE_H
 
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 
 namespace ada::checkers::detail::ipv4_neon {
 
-inline constexpr size_t entries_per_half = 32;
+inline constexpr size_t entries_per_half = 16;
 
-// The bits that tell digits ('0'-'9' have bit 4 set) from dots (bit 4 clear):
-// chars 1, 3, 4, 5 and 6 of the head, chars 1, 2, 3, 4 and 6 of the tail.
-inline constexpr uint64_t head_digit_bits = 0x0010101010001000;
-inline constexpr uint64_t tail_digit_bits = 0x0010001010101000;
+// Bit 4 of chars 1-6, and a multiplier found by search (the same as
+// ipv4_hybrid_table.h): every head shape lands on its own index, and every
+// tail shape. compute_table checks this at compile time. Any other input may
+// land anywhere: indices no shape reaches hold no_share, so they fail the
+// length check.
+inline constexpr uint64_t digit_bits = 0x0010101010101000;
+inline constexpr uint64_t index_multiplier = 0x93c2cb0209182c35;
+
+constexpr size_t dot_index(uint64_t word) noexcept {
+  return static_cast<size_t>(((word & digit_bits) * index_multiplier) >> 60);
+}
 
 // A share no real one reaches: length - share then never matches.
 inline constexpr uint8_t no_share = 0x80;
-
-// NEON has no pext. A multiply moves the five mask bits to bits 59-63, with no
-// two partial products landing on the same bit (so no carries), and the shift
-// leaves the 5-bit index.
-template <uint64_t mask>
-constexpr uint64_t pext_magic() noexcept {
-  uint64_t result = 0;
-  int target = 59;
-  for (uint64_t remaining = mask; remaining != 0;
-       remaining &= remaining - 1, ++target) {
-    result |= uint64_t(1) << (target - std::countr_zero(remaining));
-  }
-  return result;
-}
-
-template <uint64_t mask>
-constexpr size_t pext(uint64_t word) noexcept {
-  return static_cast<size_t>(((word & mask) * pext_magic<mask>()) >> 59);
-}
-
-// The real pext, for building the table and checking the multiply.
-constexpr size_t pext_reference(uint64_t word, uint64_t mask) noexcept {
-  size_t index = 0;
-  size_t bit = 0;
-  for (uint64_t remaining = mask; remaining != 0;
-       remaining &= remaining - 1, ++bit) {
-    if ((word & remaining & (~remaining + 1)) != 0) {
-      index |= size_t(1) << bit;
-    }
-  }
-  return index;
-}
-
-// Every placement of the five bits, with the other bits clear or set, must
-// give pext's index.
-template <uint64_t mask>
-constexpr bool pext_is_exact() noexcept {
-  static_assert(std::popcount(mask) == 5);
-  for (size_t index = 0; index < entries_per_half; ++index) {
-    uint64_t word = 0;
-    size_t bit = 0;
-    for (uint64_t remaining = mask; remaining != 0;
-         remaining &= remaining - 1, ++bit) {
-      if (((index >> bit) & 1) != 0) {
-        word |= remaining & (~remaining + 1);
-      }
-    }
-    if (pext<mask>(word) != index || pext<mask>(word | ~mask) != index) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static_assert(pext_is_exact<head_digit_bits>() &&
-                  pext_is_exact<tail_digit_bits>(),
-              "the multiply must match pext");
 
 using slot = std::array<uint8_t, 8>;
 
@@ -121,22 +71,25 @@ constexpr void table_check(bool ok) noexcept {
   }
 }
 
-// An octet takes lanes 4 * group to 4 * group + 3 of its half: hundreds,
-// tens, ones (right-aligned, so a short octet leaves the first lanes zero),
-// then its dot. start is where its first digit sits in the 16 head and tail
-// bytes.
-constexpr void place_octet(entry& e, size_t group, size_t start, size_t digits,
+// Within a half's 8 bytes, an octet's ones, tens and hundreds go to bytes
+// pair, 2 + pair and 4 + pair, and its dot to byte 7 - pair. The half's first
+// octet takes pair 1 and its second pair 0, so the octets come out last to
+// first: the packed address, with no byte swap. start is where its first
+// digit sits in the 16 head and tail bytes.
+constexpr void place_octet(entry& e, size_t pair, size_t start, size_t digits,
                            bool dot) noexcept {
-  const size_t first = 4 * group + 3 - digits;
+  const size_t lanes[3] = {4 + pair, 2 + pair, pair};
+  const size_t* digit_lanes = lanes + (3 - digits);
   for (size_t i = 0; i < digits; ++i) {
-    e.pattern[first + i] = static_cast<uint8_t>(start + i);
+    e.pattern[digit_lanes[i]] = static_cast<uint8_t>(start + i);
   }
   if (digits > 1) {
-    e.sub[first] = 1;
+    e.sub[digit_lanes[0]] = 1;
   }
   if (dot) {
-    e.pattern[4 * group + 3] = static_cast<uint8_t>(start + digits);
-    e.sub[4 * group + 3] = static_cast<uint8_t>('.' - '0');
+    const size_t dot_lane = 7 - pair;
+    e.pattern[dot_lane] = static_cast<uint8_t>(start + digits);
+    e.sub[dot_lane] = static_cast<uint8_t>('.' - '0');
   }
 }
 
@@ -214,10 +167,9 @@ constexpr table compute_table() noexcept {
           if (len == 7) {
             continue;
           }
-          set(t, low, pext_reference(load_word(address), head_digit_bits),
-              low_entry(a, b), a + 1 + b + 1);
-          set(t, high,
-              pext_reference(load_word(address + len - 8), tail_digit_bits),
+          set(t, low, dot_index(load_word(address)), low_entry(a, b),
+              a + 1 + b + 1);
+          set(t, high, dot_index(load_word(address + len - 8)),
               high_entry(c, d), c + 1 + d);
         }
       }
