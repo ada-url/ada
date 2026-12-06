@@ -4,16 +4,17 @@
  *
  * An address is 7-15 chars, so its first 8 chars (head) always hold "A.B."
  * and its last 8 (tail) always hold ".C.D": the table has a low half indexed
- * by the head and a high half indexed by the tail. The index masks keep only
- * bits that tell digits from dots, so each half's index says where its dots
- * are: 9 shapes (1-3 digits per octet) among 32 indices. An entry is 16 B: a
- * pshufb pattern moving each digit to a fixed lane for pmaddubsw, and a
- * per-lane offset (sub) for the range check, 1 on leading digits to reject
- * leading zeros and the dot's value on dot lanes. Byte 5 of the pattern also
- * holds the half's share of the address length, in bits pshufb ignores: the
- * parser requires the two shares to add up to the real length, so a read that
- * isn't a real entry gets rejected. That lets the halves overlap and keeps the
- * table small.
+ * by the head and a high half indexed by the tail. dot_index keeps bit 4 of
+ * chars 1-6 (set on digits, clear on dots) and hashes it with one multiply,
+ * the same mask and multiplier for both halves: the 9 shapes of a half (1-3
+ * digits per octet) land on distinct indices among 16. An entry is 16 B: a
+ * pshufb pattern moving each digit to a fixed lane (ones, tens and hundreds
+ * each in their own group of four), and a per-lane lower bound (sub) for the
+ * range check: '0' on digits, '1' on leading digits to reject leading zeros,
+ * '.' on dots. Byte 7 of the pattern also holds the half's share of the
+ * address length, in bits pshufb ignores: the parser requires the two shares
+ * to add up to the real length, so a read that isn't a real entry gets
+ * rejected. That lets the halves overlap and keeps the table small.
  */
 #ifndef ADA_IPV4_HYBRID_TABLE_H
 #define ADA_IPV4_HYBRID_TABLE_H
@@ -25,15 +26,27 @@
 
 namespace ada::checkers::detail::ipv4_hybrid {
 
-inline constexpr size_t entries_per_half = 32;
+inline constexpr size_t entries_per_half = 16;
 
-// Bit 7 of char 0 is always clear, so the index comes out doubled for the
-// 16-byte entries.
-inline constexpr uint64_t head_digit_bits = 0x0010101010001080;
-inline constexpr uint64_t tail_digit_bits = 0x0010001010101080;
+// Bit 4 of chars 1-6: five of them already tell every head shape apart, and
+// five every tail shape, but one shared mask and multiplier save the parser a
+// 64-bit constant each. The multiplier was found by search: it maps the head
+// words of all 8-15 char addresses to distinct indices per head shape, and
+// the tail words likewise, and leaves bit 59 clear on all of them, so the
+// shift by 59 gives the index already doubled for the 16-byte entries.
+// compute_entries checks all of this at compile time. Any other input may
+// land anywhere, even on an odd index: compute_table makes sure such reads
+// fail the length check unless they are two real entries, and two real
+// entries only accept an address of their own shape.
+inline constexpr uint64_t digit_bits = 0x0010101010101000;
+inline constexpr uint64_t index_multiplier = 0x93c2cb0209182c35;
+
+constexpr size_t dot_index(uint64_t word) noexcept {
+  return static_cast<size_t>(((word & digit_bits) * index_multiplier) >> 59);
+}
 
 // The dot lane of the half's second octet (B or D), see place_octet.
-inline constexpr size_t share_byte = 5;
+inline constexpr size_t share_byte = 7;
 
 enum half : size_t { high = 0, low = 1 };
 
@@ -61,25 +74,32 @@ constexpr void table_check(bool ok) noexcept {
   }
 }
 
-// Within a half's 8 bytes, a lane pair holds tens and ones at 2 * pair and
-// 2 * pair + 1, hundreds and dot at 4 + 2 * pair and 5 + 2 * pair. The half's
-// first octet takes pair 1 and its second pair 0, so the octets come out last
-// to first: the packed address, with no byte swap.
+// Within a half's 8 bytes, an octet's ones, tens and hundreds go to bytes
+// pair, 2 + pair and 4 + pair, and its dot to byte 7 - pair. The half's first
+// octet takes pair 1 and its second pair 0, so once the parser interleaves the
+// halves two bytes at a time (high first), the ones of D, C, B, A fill lanes
+// 0-3, the tens lanes 4-7 and the hundreds lanes 8-11: the octets come out
+// last to first, the packed address, with no byte swap.
 constexpr void place_octet(entry& e, size_t pair, size_t start, size_t digits,
                            bool dot) noexcept {
-  const size_t lanes[3] = {4 + 2 * pair, 2 * pair, 2 * pair + 1};
+  const size_t lanes[3] = {4 + pair, 2 + pair, pair};
   const size_t* digit_lanes = lanes + (3 - digits);
   for (size_t i = 0; i < digits; ++i) {
     e.pattern[digit_lanes[i]] = static_cast<uint8_t>(start + i);
   }
+  // The parser checks raw chars: a digit lane against '0' ('1' when it leads
+  // a multi-digit octet), a dot lane against '.'.
+  for (size_t i = 0; i < digits; ++i) {
+    e.sub[digit_lanes[i]] = '0';
+  }
   if (digits > 1) {
-    e.sub[digit_lanes[0]] = 1;
+    e.sub[digit_lanes[0]] = '1';
   }
 
-  const size_t dot_lane = 5 + 2 * pair;
+  const size_t dot_lane = 7 - pair;
   if (dot) {
     e.pattern[dot_lane] = static_cast<uint8_t>(start + digits);
-    e.sub[dot_lane] = static_cast<uint8_t>('.' - '0');
+    e.sub[dot_lane] = '.';
   }
 }
 
@@ -105,23 +125,13 @@ constexpr entry high_entry(size_t c_digits, size_t d_digits) noexcept {
   return e;
 }
 
-// Reference bit gather (what BMI2 pext computes), used to build the table.
-// The parser's dot_index (checkers-inl.h) is checked against it at compile
-// time.
-constexpr size_t pext(const char* chars, uint64_t mask) noexcept {
+// The 8 chars as the parser loads them (little-endian).
+constexpr uint64_t load_word(const char* chars) noexcept {
   uint64_t word = 0;
   for (size_t i = 0; i < 8; ++i) {
     word |= uint64_t(static_cast<uint8_t>(chars[i])) << (8 * i);
   }
-  size_t index = 0;
-  size_t bit = 0;
-  for (uint64_t remaining = mask; remaining != 0;
-       remaining &= remaining - 1, ++bit) {
-    if ((word & remaining & (~remaining + 1)) != 0) {
-      index |= size_t(1) << bit;
-    }
-  }
-  return index;
+  return word;
 }
 
 constexpr int length_sum(uint8_t low_share, uint8_t high_share) noexcept {
@@ -144,7 +154,7 @@ constexpr void set(half_entries& entries, size_t doubled_index,
 // One sample address per shape (1-3 digits per octet, 81 shapes), hashed by
 // head and tail like the parser does: octets A.B go to the low half, C.D to
 // the high half. The hash only tells digits from dots, so any digit works.
-// Result: two halves of 32 entries, empty where no shape lands.
+// Result: two halves of 16 entries, empty where no shape lands.
 constexpr std::array<half_entries, 2> compute_entries() noexcept {
   std::array<half_entries, 2> entries{};
   for (size_t a = 1; a <= 3; ++a) {
@@ -172,8 +182,8 @@ constexpr std::array<half_entries, 2> compute_entries() noexcept {
           table_check(length_sum(low_e.pattern[share_byte],
                                  high_e.pattern[share_byte]) == int(len));
 
-          set(entries[low], pext(address, head_digit_bits), low_e);
-          set(entries[high], pext(address + len - 8, tail_digit_bits), high_e);
+          set(entries[low], dot_index(load_word(address)), low_e);
+          set(entries[high], dot_index(load_word(address + len - 8)), high_e);
         }
       }
     }
@@ -207,8 +217,8 @@ constexpr std::array<size_t, 2> compute_starts() noexcept {
 
 inline constexpr std::array<size_t, 2> starts = compute_starts();
 
-// The extra slot is for an odd index (non-ASCII first char), which reads one
-// slot past the last entry.
+// The extra slot is for an odd index (which only an invalid address can
+// hash to), which reads one slot past the last entry.
 inline constexpr size_t slot_count = starts[low] + 2 * entries_per_half + 1;
 
 struct table {
