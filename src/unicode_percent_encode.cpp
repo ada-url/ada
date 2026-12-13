@@ -191,8 +191,11 @@ ada_really_inline uint8x16_t neon_percent_hits(uint8x16_t word,
 
 ada_really_inline uint32_t neon_percent_mask(uint8x16_t hits) noexcept {
   const uint8x16_t cmp = vcgtq_u8(hits, vdupq_n_u8(0));
-  const uint8x16_t bit = {1, 2, 4, 8, 16, 32, 64, 128,
-                          1, 2, 4, 8, 16, 32, 64, 128};
+  // Loaded rather than brace-initialized: MSVC defines uint8x16_t as the
+  // __n128 union on ARM64 and rejects a 16-element initializer (C2078).
+  static constexpr uint8_t bit_bytes[16] = {1, 2, 4, 8, 16, 32, 64, 128,
+                                            1, 2, 4, 8, 16, 32, 64, 128};
+  const uint8x16_t bit = vld1q_u8(bit_bytes);
   const uint8x16_t masked = vandq_u8(cmp, bit);
   return static_cast<uint32_t>(vaddv_u8(vget_low_u8(masked))) |
          (static_cast<uint32_t>(vaddv_u8(vget_high_u8(masked))) << 8);
