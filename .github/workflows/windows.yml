@@ -30,10 +30,13 @@ jobs:
           - { build_type: Release, shared: OFF, arch: x64, cmake_args: '' }
           - { build_type: Debug, shared: OFF, arch: x64, cmake_args: '-DADA_DEVELOPMENT_CHECKS=ON' }
           - { build_type: Debug, shared: ON, arch: x64, cmake_args: '-DADA_DEVELOPMENT_CHECKS=ON' }
-          # Cross-compiled on the x64 runner, so it only builds: the host cannot
-          # run ARM64 test binaries. Clang already runs the ARM64 tests; this
-          # leg catches code that only MSVC rejects.
-          - { build_type: Release, shared: OFF, arch: ARM64, cmake_args: '' }
+          # Cross-compiled on the x64 runner, so it builds the library and the
+          # tests but runs nothing: the host cannot execute ARM64 binaries.
+          # Naming the target system marks the build as cross-compiling, which
+          # makes tests/CMakeLists.txt defer gtest discovery to PRE_TEST.
+          # Clang already runs the ARM64 tests; this leg catches code that
+          # only MSVC rejects.
+          - { build_type: Release, shared: OFF, arch: ARM64, cmake_args: '-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64' }
     name: msvc (${{ matrix.build_type }}, shared=${{ matrix.shared }}${{ matrix.arch == 'ARM64' && ', ARM64' || '' }})
     uses: ./.github/workflows/_build.yaml
     with:
