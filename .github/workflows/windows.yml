@@ -30,7 +30,11 @@ jobs:
           - { build_type: Release, shared: OFF, arch: x64, cmake_args: '' }
           - { build_type: Debug, shared: OFF, arch: x64, cmake_args: '-DADA_DEVELOPMENT_CHECKS=ON' }
           - { build_type: Debug, shared: ON, arch: x64, cmake_args: '-DADA_DEVELOPMENT_CHECKS=ON' }
-    name: msvc (${{ matrix.build_type }}, shared=${{ matrix.shared }})
+          # Cross-compiled on the x64 runner, so it only builds: the host cannot
+          # run ARM64 test binaries. Clang already runs the ARM64 tests; this
+          # leg catches code that only MSVC rejects.
+          - { build_type: Release, shared: OFF, arch: ARM64, cmake_args: '' }
+    name: msvc (${{ matrix.build_type }}, shared=${{ matrix.shared }}${{ matrix.arch == 'ARM64' && ', ARM64' || '' }})
     uses: ./.github/workflows/_build.yaml
     with:
       # windows-2025 ships Visual Studio 2026 (v18), so we run MSVC builds on
@@ -45,6 +49,7 @@ jobs:
       shared: ${{ matrix.shared }}
       build_type: ${{ matrix.build_type }}
       cmake_args: ${{ matrix.cmake_args }}
+      run_tests: ${{ matrix.arch != 'ARM64' }}
 
   # ClangCL builds
   clangcl:
