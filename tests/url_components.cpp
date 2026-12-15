@@ -88,6 +88,21 @@ TEST(url_components, urltestdata_encoding) {
         auto out = url.get_components();
         auto href = url.get_href();
 
+        // ada::url and ada::url_aggregator must describe the same href with
+        // the same components.
+        auto aggregator = ada::parse<ada::url_aggregator>(href);
+        ASSERT_TRUE(aggregator);
+        ASSERT_EQ(aggregator->get_href(), href);
+        auto expected = aggregator->get_components();
+        ASSERT_EQ(out.protocol_end, expected.protocol_end);
+        ASSERT_EQ(out.username_end, expected.username_end);
+        ASSERT_EQ(out.host_start, expected.host_start);
+        ASSERT_EQ(out.host_end, expected.host_end);
+        ASSERT_EQ(out.port, expected.port);
+        ASSERT_EQ(out.pathname_start, expected.pathname_start);
+        ASSERT_EQ(out.search_start, expected.search_start);
+        ASSERT_EQ(out.hash_start, expected.hash_start);
+
         ASSERT_EQ(href.substr(0, out.protocol_end), url.get_protocol());
 
         if (!url.username.empty()) {
