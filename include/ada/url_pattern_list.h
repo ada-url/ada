@@ -207,10 +207,10 @@ enum class route_mode : uint8_t {
 
 /** @private Everything the matcher knows about one route after a hit. */
 struct route_record {
-  // Packed per-segment kinds, two bits per segment, most significant first;
-  // (kind_sequence, kind_length, route index) compared as a tuple is the
-  // specificity order.
-  uint64_t kind_sequence = 0;
+  // Rank of the route's per-segment kind sequence among those of the set,
+  // in lexicographic order (equal sequences share a rank); (kind_rank, route
+  // index) compared as a tuple is the specificity order.
+  uint32_t kind_rank = 0;
   // Sequential-mode routes: their segments in the segment table.
   uint32_t segment_first = 0;
   uint32_t segment_count = 0;
@@ -220,7 +220,6 @@ struct route_record {
   uint32_t challenger_count = 0;
   // Ordinal among the regexp-mode routes, or -1.
   int32_t regexp_component = -1;
-  uint8_t kind_length = 0;
   route_mode mode = route_mode::sequential;
   // Trie-mode routes: capture positions.
   uint8_t n_params = 0;
@@ -331,17 +330,13 @@ bool match_regexp_shape(const compiled_routes& tables, uint32_t route,
 /**
  * @private
  * True when route `a` (at insertion index `a_index`) outranks route `b` (at
- * `b_index`): lexicographically smaller kind sequence, insertion order as the
- * tiebreak.
+ * `b_index`): lexicographically smaller kind sequence (lower kind rank),
+ * insertion order as the tiebreak.
  */
-constexpr bool outranks(uint64_t a_sequence, uint32_t a_length, size_t a_index,
-                        uint64_t b_sequence, uint32_t b_length,
+constexpr bool outranks(uint32_t a_rank, size_t a_index, uint32_t b_rank,
                         size_t b_index) noexcept {
-  if (a_sequence != b_sequence) {
-    return a_sequence < b_sequence;
-  }
-  if (a_length != b_length) {
-    return a_length < b_length;
+  if (a_rank != b_rank) {
+    return a_rank < b_rank;
   }
   return a_index < b_index;
 }
