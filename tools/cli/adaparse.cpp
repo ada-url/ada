@@ -245,8 +245,7 @@ int main(int argc, char** argv) {
 #else
   if (!isatty(fileno(stdin))) {
 #endif
-    return piped_file(adaparse_print, result, stdin) ? EXIT_SUCCESS
-                                                     : EXIT_FAILURE;
+    return piped_file(adaparse_print, result, stdin);
   }
 
   if (result.count("path")) {
