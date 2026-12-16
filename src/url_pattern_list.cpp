@@ -650,11 +650,13 @@ void assign_kind_ranks(std::vector<route_info>& routes) {
     by_kinds[i] = static_cast<uint32_t>(i);
   }
   std::sort(by_kinds.begin(), by_kinds.end(), [&](uint32_t a, uint32_t b) {
-    return routes[a].kinds < routes[b].kinds;
+    return kinds_less(routes[a].kinds, routes[b].kinds);
   });
   uint32_t rank = 0;
   for (size_t k = 0; k < by_kinds.size(); k++) {
-    if (k > 0 && routes[by_kinds[k - 1]].kinds != routes[by_kinds[k]].kinds) {
+    // Sorted, so neighbours either compare equal or the earlier one is less.
+    if (k > 0 &&
+        kinds_less(routes[by_kinds[k - 1]].kinds, routes[by_kinds[k]].kinds)) {
       rank++;
     }
     routes[by_kinds[k]].kind_rank = rank;

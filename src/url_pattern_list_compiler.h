@@ -115,14 +115,34 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
                                route_info& route);
 
 /**
+ * Lexicographic order on kind sequences; a sequence that is a prefix of
+ * another sorts first. Written as a plain loop: std::vector<uint8_t>'s
+ * operator< is lowered to memcmp, which GCC 12 at -O3 flags with a false
+ * -Wstringop-overread.
+ */
+inline bool kinds_less(const std::vector<uint8_t>& a,
+                       const std::vector<uint8_t>& b) noexcept {
+  const size_t n = a.size() < b.size() ? a.size() : b.size();
+  for (size_t i = 0; i < n; i++) {
+    if (a[i] != b[i]) {
+      return a[i] < b[i];
+    }
+  }
+  return a.size() < b.size();
+}
+
+/**
  * True when route `a` (at insertion index `a_index`) outranks route `b`:
  * lexicographically smaller kind sequence, insertion order as the tiebreak.
  * Works on the full kind sequences, so it does not need kind_rank to be set.
  */
 inline bool route_outranks(const route_info& a, size_t a_index,
                            const route_info& b, size_t b_index) noexcept {
-  if (a.kinds != b.kinds) {
-    return a.kinds < b.kinds;
+  if (kinds_less(a.kinds, b.kinds)) {
+    return true;
+  }
+  if (kinds_less(b.kinds, a.kinds)) {
+    return false;
   }
   return a_index < b_index;
 }
