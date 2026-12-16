@@ -117,6 +117,28 @@ TEST(wpt_urlpattern_tests, init_search_preserves_leading_question_mark) {
   EXPECT_EQ(pattern->test(input), true);
 }
 
+TEST(wpt_urlpattern_tests, init_hash_preserves_leading_number_sign) {
+  ada::url_pattern_init init;
+  init.hash = "\\#";
+  auto pattern = ada::parse_url_pattern<regex_provider>(init);
+  ASSERT_TRUE(pattern);
+  ada::url_pattern_init input;
+  input.hash = "##";
+  auto result = pattern->exec(input);
+  ASSERT_TRUE(result);
+  ASSERT_TRUE(result->has_value());
+  EXPECT_EQ(result->value().hash.input, "#");
+  EXPECT_EQ(pattern->test(input), true);
+
+  input.hash.reset();
+  input.base_url = "https://example.com/path##";
+  result = pattern->exec(input);
+  ASSERT_TRUE(result);
+  ASSERT_TRUE(result->has_value());
+  EXPECT_EQ(result->value().hash.input, "#");
+  EXPECT_EQ(pattern->test(input), true);
+}
+
 // Test that patterns with multiple named groups correctly map values.
 // This ensures the capture group index tracking works properly when
 // there are multiple parts generating capture groups.

@@ -369,7 +369,8 @@ tl::expected<std::string, errors> url_pattern_init::process_hash(
   if (value.starts_with("#")) {
     value.remove_prefix(1);
   }
-  ADA_ASSERT_TRUE(!value.starts_with("#"));
+  // As with process_search, the stripped value may still start with a number
+  // sign (e.g. "##x"): only a single leading U+0023 is removed.
   // If type is "pattern" then return strippedValue.
   if (type == process_type::pattern) {
     return std::string(value);
