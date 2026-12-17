@@ -91,6 +91,7 @@ inline std::ostream& operator<<(std::ostream& out, const ada::url& u) {
   } else {
     // Update host start and end date to the same index, since it does not
     // exist.
+    out.username_end = out.protocol_end;
     out.host_start = out.protocol_end;
     out.host_end = out.host_start;
 

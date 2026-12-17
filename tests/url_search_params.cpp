@@ -453,6 +453,30 @@ TEST(url_search_params, sort_unicode_code_units) {
   SUCCEED();
 }
 
+TEST(url_search_params, sort_small_list_boundary) {
+  const std::string query =
+      "%EE%80%80=bmp&a=first&z=this-value-exceeds-small-string-storage&"
+      "%F0%9F%98%80=supplementary&=empty&aa=prefix&a=second&a=third";
+  const std::string sorted =
+      "=empty&a=first&a=second&a=third&aa=prefix&"
+      "z=this-value-exceeds-small-string-storage&%F0%9F%98%80=supplementary&"
+      "%EE%80%80=bmp";
+
+  ada::url_search_params small(query);
+  ASSERT_EQ(small.size(), 8);
+  small.sort();
+  ASSERT_EQ(small.to_string(), sorted);
+
+  ada::url_search_params large(query + "&aaa=ninth");
+  ASSERT_EQ(large.size(), 9);
+  large.sort();
+  ASSERT_EQ(
+      large.to_string(),
+      "=empty&a=first&a=second&a=third&aa=prefix&aaa=ninth&"
+      "z=this-value-exceeds-small-string-storage&%F0%9F%98%80=supplementary&"
+      "%EE%80%80=bmp");
+}
+
 TEST(url_search_params, sort_unicode_code_units_edge_case) {
   ada::url_search_params search_params(
       "\xf0\x9f\x8c\x88\xef\xac\x83&\xf0\x9f\x8c\x88");

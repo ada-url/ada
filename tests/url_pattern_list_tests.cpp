@@ -1993,3 +1993,32 @@ TEST(url_pattern_list, optional_group_slash_is_not_a_definite_boundary) {
     EXPECT_EQ(list.match(input).has_match(), *tested) << input;
   }
 }
+
+TEST(url_pattern_list, out_of_range_route_index_is_safe) {
+  // match() reports a negative index when nothing matches, so a caller that
+  // value straight to pattern() or group_names() used to index one slot
+  // before the vectors and read whatever happened to be there.
+  auto list = make_list({"/users/:id", "/static/*"});
+  ASSERT_EQ(list.size(), 2u);
+  const size_t no_match = static_cast<size_t>(-1);
+  EXPECT_TRUE(list.pattern(no_match).empty());
+  EXPECT_TRUE(list.group_names(no_match).empty());
+  EXPECT_TRUE(list.pattern(list.size()).empty());
+  EXPECT_TRUE(list.group_names(list.size()).empty());
+
+  // Valid indices still answer with the route's own data.
+  EXPECT_EQ(list.pattern(0), "/users/:id");
+  ASSERT_EQ(list.group_names(0).size(), 1u);
+  EXPECT_EQ(list.group_names(0)[0], "id");
+  EXPECT_EQ(list.pattern(1), "/static/*");
+  ASSERT_EQ(list.group_names(1).size(), 1u);
+
+  // A miss really does report a negative index, which is what makes the
+  // above reachable.
+  EXPECT_EQ(list.match("/nope/nope").route_index, -1);
+
+  // A default-constructed list has no routes at all.
+  list_type empty;
+  EXPECT_TRUE(empty.pattern(0).empty());
+  EXPECT_TRUE(empty.group_names(0).empty());
+}

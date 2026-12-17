@@ -17,6 +17,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ada {
@@ -182,8 +183,7 @@ inline void url_search_params::remove(const std::string_view key,
 inline void url_search_params::sort() {
   // Keys are expected to be valid UTF-8, but percent_decode can produce
   // arbitrary byte sequences. Handle truncated/invalid sequences gracefully.
-  std::ranges::stable_sort(params, [](const key_value_pair& lhs,
-                                      const key_value_pair& rhs) {
+  const auto less = [](const key_value_pair& lhs, const key_value_pair& rhs) {
     size_t i = 0, j = 0;
     uint32_t low_surrogate1 = 0, low_surrogate2 = 0;
     while ((i < lhs.first.size() || low_surrogate1 != 0) &&
@@ -256,7 +256,32 @@ inline void url_search_params::sort() {
       }
     }
     return (j < rhs.first.size() || low_surrogate2 != 0);
-  });
+  };
+
+  // Insertion sort avoids a temporary buffer for small lists.
+  constexpr size_t insertion_sort_limit = 8;
+  if (params.size() > insertion_sort_limit) {
+    std::ranges::stable_sort(params, less);
+    return;
+  }
+  if (params.size() < 2) {
+    return;
+  }
+  for (auto current = std::next(params.begin()); current != params.end();
+       ++current) {
+    const auto previous = std::prev(current);
+    if (!less(*current, *previous)) {
+      continue;
+    }
+    auto pos = params.begin();
+    if (pos != previous && !less(*current, *pos)) {
+      // Insert after any equal keys. The endpoints already bracket the key.
+      pos = std::upper_bound(std::next(pos), previous, *current, less);
+    }
+    auto entry = std::move(*current);
+    std::move_backward(pos, current, std::next(current));
+    *pos = std::move(entry);
+  }
 }
 
 inline url_search_params_keys_iter url_search_params::get_keys() {
