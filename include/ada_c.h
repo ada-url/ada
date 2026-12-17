@@ -9,15 +9,20 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Error handling: no function of this API throws or aborts on failure.
+// Error handling: no function of this API throws a C++ exception.
 // - If memory allocation fails, functions that return a handle return NULL,
 //   and functions that return an ada_owned_string return one whose data is
 //   NULL.
 // - Every function accepts a NULL handle and treats it as invalid: getters
 //   return an empty result, setters return false or do nothing.
-// - If a setter runs out of memory partway through, the URL (or search params)
-//   is marked invalid rather than left half-updated: ada_is_valid() then
-//   returns false. The handle must still be freed.
+// - If a function that modifies a URL or search params runs out of memory
+//   partway through, the object is marked invalid rather than left
+//   half-updated. An invalid URL behaves like a failed parse: ada_is_valid()
+//   returns false. Invalid search params behave as if they were empty, and
+//   ignore further updates; ada_is_valid() only accepts URL handles and must
+//   not be called on them. The handle must still be freed.
+// - If ada is compiled with C++ exceptions disabled, allocation failures cannot
+//   be reported and terminate the process.
 
 // This is a reference to ada::url_components::omitted
 // It represents "uint32_t(-1)"

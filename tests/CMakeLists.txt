@@ -55,6 +55,15 @@ if(MSVC AND BUILD_SHARED_LIBS)
         "$<TARGET_FILE_DIR:basic_fuzzer>")                 # <--this is out-file path
 endif()
 
+# Some users (e.g., Node.js) build ada with exceptions disabled. Only checks
+# that the library compiles.
+if(NOT MSVC)
+  add_library(ada_no_exceptions OBJECT ${PROJECT_SOURCE_DIR}/src/ada.cpp)
+  target_include_directories(ada_no_exceptions PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  # The std::regex provider needs exceptions.
+  target_compile_options(ada_no_exceptions PRIVATE -fno-exceptions -UADA_USE_UNSAFE_STD_REGEX_PROVIDER)
+endif()
+
 macro(add_gtest_test exe cpp)
   add_executable(${exe} ${cpp})
   target_link_libraries(${exe} PRIVATE simdjson GTest::gtest_main)
