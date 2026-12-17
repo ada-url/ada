@@ -429,20 +429,28 @@ class url_pattern_list {
   [[nodiscard]] size_t size() const noexcept { return patterns_.size(); }
 
   /** The pathname pattern string the route at `route_index` was created
-   * from (after base URL processing, if a base URL was given). */
+   * from (after base URL processing, if a base URL was given). An index that
+   * is not a route of this list, including the negative index a miss
+   * reports, reads as an empty pattern. */
   [[nodiscard]] std::string_view pattern(size_t route_index) const
       ada_lifetime_bound {
-    return patterns_[route_index];
+    return route_index < patterns_.size() ? patterns_[route_index]
+                                          : std::string_view{};
   }
 
   /**
    * Capture group names of the route at `route_index`, in the order of
    * url_pattern_list_match_result::captures / regexp_groups ("*" groups have
-   * numeric names, per URLPattern).
+   * numeric names, per URLPattern). An index that is not a route of this
+   * list, including the negative index a miss reports, reads as an empty
+   * list.
    */
   [[nodiscard]] const std::vector<std::string>& group_names(
       size_t route_index) const ada_lifetime_bound {
-    return compiled_.group_names[route_index];
+    static const std::vector<std::string> no_groups{};
+    return route_index < compiled_.group_names.size()
+               ? compiled_.group_names[route_index]
+               : no_groups;
   }
 
   /** The ignore_case option the set was created with. */
