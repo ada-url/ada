@@ -182,10 +182,13 @@ parse_url_pattern_list(std::span<const std::string_view> pathname_patterns,
 /**
  * Compiles the pathname components of existing url_pattern objects into an
  * ada::url_pattern_list (experimental). Only the pathname component of each
- * pattern is used; routes that need the regex provider reuse the pattern's
- * already compiled pathname component. All patterns must share the same
- * ignore_case setting (errors::type_error otherwise); the pathname is
- * compiled as for a special-scheme URL.
+ * pattern is used, and each route matches what that component matches.
+ * Routes that need the regex provider reuse the pattern's already compiled
+ * pathname component. So does a route whose pathname string would not mean
+ * the same when compiled again as a special-scheme pathname (a non-special
+ * scheme, or a string that does not parse back to itself); such a route
+ * ranks like a "*" route. All patterns must share the same ignore_case
+ * setting (errors::type_error otherwise).
  */
 template <url_pattern_regex::regex_concept regex_provider>
 ada_warn_unused tl::expected<url_pattern_list<regex_provider>, errors>
