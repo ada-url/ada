@@ -88,6 +88,7 @@ else()
   add_gtest_test(ipv4_fast_path_tests ipv4_fast_path_tests.cpp)
   add_gtest_test(from_file_tests from_file_tests.cpp)
   add_gtest_test(ada_c ada_c.cpp)
+  add_gtest_test(ada_c_allocation_failure ada_c_allocation_failure.cpp)
   add_gtest_test(url_search_params url_search_params.cpp)
   add_gtest_test(max_input_length max_input_length.cpp)
 
