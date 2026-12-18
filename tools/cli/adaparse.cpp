@@ -257,12 +257,9 @@ int main(int argc, char** argv) {
     }
   };
 
-#ifdef _MSC_VER
-  if (!_isatty(_fileno(stdin))) {
-#else
-  if (!isatty(fileno(stdin))) {
-#endif
-    return piped_file(adaparse_print, result, stdin);
+  if (result.count("help")) {
+    fmt::print(stderr, "{}\n", options.help());
+    return EXIT_SUCCESS;
   }
 
   if (result.count("path")) {
@@ -278,8 +275,17 @@ int main(int argc, char** argv) {
     }
   }
 
-  // the first argument without an option name will be parsed into file
-  if (result.count("help") || !result.count("url")) {
+  // the first argument without an option name will be parsed into url
+  if (!result.count("url")) {
+    // Without a URL or a file, read the URLs from stdin when it is piped or
+    // redirected.
+#ifdef _MSC_VER
+    if (!_isatty(_fileno(stdin))) {
+#else
+    if (!isatty(fileno(stdin))) {
+#endif
+      return piped_file(adaparse_print, result, stdin);
+    }
     fmt::print(stderr, "{}\n", options.help());
     return EXIT_SUCCESS;
   }
@@ -293,22 +299,18 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  // --output applies to a URL argument as well as to piped input. Diagnostics
+  // stay on stderr.
   if (result.count("get")) {
     std::string get_part = result["get"].as<std::string>();
-
-    auto print_lambda = [](const std::string& format_str, auto&&... args) {
-      fmt::print(fmt::runtime(format_str),
-                 std::forward<decltype(args)>(args)...);
-    };
-
-    return print_part(print_lambda, get_part, url.value()) ? EXIT_SUCCESS
-                                                           : EXIT_FAILURE;
-  };
+    return print_part(adaparse_print, get_part, url.value()) ? EXIT_SUCCESS
+                                                             : EXIT_FAILURE;
+  }
 
   if (to_diagram) {
-    fmt::print("{}\n", url->to_diagram());
+    adaparse_print("{}\n", url->to_diagram());
   } else {
-    fmt::print("{}\n", url->to_string());
+    adaparse_print("{}\n", url->to_string());
   }
 
   return EXIT_SUCCESS;
