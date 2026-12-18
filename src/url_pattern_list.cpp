@@ -303,8 +303,7 @@ void compile_route_records(builder_tables& r,
   for (size_t i = 0; i < routes.size(); i++) {
     const route_info& rt = routes[i];
     route_record& rm = r.routes[i];
-    rm.kind_sequence = rt.kind_sequence;
-    rm.kind_length = rt.kind_length;
+    rm.kind_rank = rt.kind_rank;
     rm.mode = rt.mode;
     rm.wild = rt.has_wildcard ? 1 : 0;
     if (rt.mode == route_mode::regexp) {
@@ -571,7 +570,8 @@ bool build_aux_table(builder_tables& r, const std::vector<route_info>& routes) {
     route_record& rm = r.routes[w];
     rm.challenger_first = static_cast<uint32_t>(r.aux.size());
     for (const uint32_t c : aux_all) {
-      if (route_outranks(routes[c], c, winner, w) &&
+      if (url_pattern_list_detail::outranks(routes[c].kind_rank, c,
+                                            winner.kind_rank, w) &&
           co_matchable(winner, routes[c])) {
         if (r.aux.size() >= url_pattern_list_limits::max_aux_entries) {
           return false;
@@ -634,15 +634,35 @@ tl::expected<compiled_routes, errors> pack_arena(builder_tables& r) {
   return out;
 }
 
-// Fills route.kind_sequence / kind_length from route.segments.
-void compute_kind_sequence(route_info& route) noexcept {
-  uint64_t seq = 0;
-  const size_t n = route.segments.size();
-  for (size_t j = 0; j < n && j < 32; j++) {
-    seq |= static_cast<uint64_t>(route.segments[j].kind) << (62 - 2 * j);
+// Fills route.kinds from route.segments.
+void compute_kind_sequence(route_info& route) {
+  route.kinds.clear();
+  route.kinds.reserve(route.segments.size());
+  for (const route_segment& s : route.segments) {
+    route.kinds.push_back(static_cast<char>(s.kind));
   }
-  route.kind_sequence = seq;
-  route.kind_length = static_cast<uint8_t>(n < 255 ? n : 255);
+}
+
+// Sets every route's kind_rank: kind sequences in lexicographic order (a
+// sequence that is a prefix of another comes first), equal sequences sharing
+// a rank so that insertion order breaks their ties.
+void assign_kind_ranks(std::vector<route_info>& routes) {
+  std::vector<uint32_t> by_kinds(routes.size());
+  for (size_t i = 0; i < routes.size(); i++) {
+    by_kinds[i] = static_cast<uint32_t>(i);
+  }
+  std::sort(by_kinds.begin(), by_kinds.end(), [&](uint32_t a, uint32_t b) {
+    return kinds_less(routes[a].kinds, routes[b].kinds);
+  });
+  uint32_t rank = 0;
+  for (size_t k = 0; k < by_kinds.size(); k++) {
+    // Sorted, so neighbours either compare equal or the earlier one is less.
+    if (k > 0 &&
+        kinds_less(routes[by_kinds[k - 1]].kinds, routes[by_kinds[k]].kinds)) {
+      rank++;
+    }
+    routes[by_kinds[k]].kind_rank = rank;
+  }
 }
 
 }  // namespace
@@ -734,7 +754,7 @@ bool classify_parts(const std::vector<url_pattern_part>& parts,
   return true;
 }
 
-void finalize_route(route_info& route) noexcept {
+void finalize_route(route_info& route) {
   compute_kind_sequence(route);
   route.all_literal = true;
   route.has_wildcard = false;
@@ -767,7 +787,7 @@ void finalize_route(route_info& route) noexcept {
 
 void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
                                route_info& route) {
-  std::vector<uint8_t> kinds;
+  std::string kinds;
   // The route's segment shape, as far as it is known: literal segments carry
   // their text, opaque ones (a ":name" group, alone or mixed with text) are
   // params. Exact while every group is a ":name" segment wildcard, which
@@ -787,7 +807,7 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
   // text closed it, i.e. the segment is exactly what was accumulated.
   const auto close = [&](bool complete) {
     if (open) {
-      kinds.push_back(current);
+      kinds.push_back(static_cast<char>(current));
       if (complete || exact) {
         shape.push_back(current == 0
                             ? route_segment{segment_kind::literal, literal}
@@ -863,13 +883,7 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
     }
   }
   close(exact);
-  uint64_t seq = 0;
-  for (size_t j = 0; j < kinds.size() && j < 32; j++) {
-    seq |= static_cast<uint64_t>(kinds[j]) << (62 - 2 * j);
-  }
-  route.kind_sequence = seq;
-  route.kind_length =
-      static_cast<uint8_t>(kinds.size() < 255 ? kinds.size() : 255);
+  route.kinds = std::move(kinds);
   route.mode = route_mode::regexp;
   route.all_literal = false;
   route.segments.clear();
@@ -896,6 +910,7 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
 tl::expected<compiled_routes, errors> compile_route_set(
     std::vector<route_info>& routes) {
   builder_tables r{};
+  assign_kind_ranks(routes);
   const std::vector<transient_node> t = build_trie(routes);
   compile_route_records(r, routes);
   const std::vector<int32_t> order = layout_nodes(r, t);

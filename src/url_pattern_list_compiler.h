@@ -64,21 +64,23 @@ struct route_segment {
 };
 
 /**
- * Everything the compiler knows about one route. `kind_sequence` packs the
- * per-segment kinds two bits per segment, most significant first, so that
- * comparing (kind_sequence, kind_length, route index) as a tuple is exactly
- * the documented specificity order. For regexp-mode routes, `segments`
- * holds only the anchored literal prefix (the leading segments that are
- * whole fixed text, closed by a '/'), which the auxiliary-route pruning
- * uses to rule out routes that can never match the same input.
+ * Everything the compiler knows about one route. `kinds` holds the
+ * per-segment kinds and `kind_rank` its rank among the kind sequences of the
+ * set in lexicographic order, so that comparing (kind_rank, route index) as a
+ * tuple is exactly the documented specificity order. For regexp-mode routes,
+ * `segments` holds only the anchored literal prefix (the leading segments
+ * that are whole fixed text, closed by a '/'), which the auxiliary-route
+ * pruning uses to rule out routes that can never match the same input.
  */
 struct route_info {
   std::vector<route_segment> segments{};
   // Capture group names, in capture order (params left to right, then the
   // wildcard group). Regexp-mode routes: filled from the compiled component.
   std::vector<std::string> group_names{};
-  uint64_t kind_sequence = 0;
-  uint8_t kind_length = 0;
+  // One byte per segment kind (0 literal, 1 param, 2 wildcard). A string so
+  // that the usual short routes fit the small-string buffer.
+  std::string kinds{};
+  uint32_t kind_rank = 0;
   url_pattern_list_detail::route_mode mode =
       url_pattern_list_detail::route_mode::sequential;
   bool has_wildcard = false;
@@ -101,7 +103,7 @@ bool classify_parts(const std::vector<url_pattern_part>& parts,
  * otherwise (the empty pattern, more than max_trie_pattern_segments
  * segments, or more than max_captures_per_route capture groups).
  */
-void finalize_route(route_info& route) noexcept;
+void finalize_route(route_info& route);
 
 /**
  * Best-effort kind sequence for a route that needs regexp matching, so it can
@@ -115,13 +117,36 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
                                route_info& route);
 
 /**
- * True when route `a` (at insertion index `a_index`) outranks route `b`.
+ * Lexicographic order on kind sequences; a sequence that is a prefix of
+ * another sorts first. Written as a plain loop: a library comparison is
+ * lowered to memcmp, which GCC 12 at -O3 flags with a false
+ * -Wstringop-overread.
  */
-constexpr bool route_outranks(const route_info& a, size_t a_index,
-                              const route_info& b, size_t b_index) noexcept {
-  return url_pattern_list_detail::outranks(a.kind_sequence, a.kind_length,
-                                           a_index, b.kind_sequence,
-                                           b.kind_length, b_index);
+inline bool kinds_less(const std::string& a, const std::string& b) noexcept {
+  const size_t n = a.size() < b.size() ? a.size() : b.size();
+  for (size_t i = 0; i < n; i++) {
+    if (a[i] != b[i]) {
+      return static_cast<uint8_t>(a[i]) < static_cast<uint8_t>(b[i]);
+    }
+  }
+  return a.size() < b.size();
+}
+
+/**
+ * True when route `a` (at insertion index `a_index`) outranks route `b`:
+ * lexicographically smaller kind sequence, insertion order as the tiebreak.
+ * Works on the full kind sequences, so it does not need kind_rank to be set
+ * (the compiler itself compares the ranks, see build_aux_table).
+ */
+inline bool route_outranks(const route_info& a, size_t a_index,
+                           const route_info& b, size_t b_index) noexcept {
+  if (kinds_less(a.kinds, b.kinds)) {
+    return true;
+  }
+  if (kinds_less(b.kinds, a.kinds)) {
+    return false;
+  }
+  return a_index < b_index;
 }
 
 /**

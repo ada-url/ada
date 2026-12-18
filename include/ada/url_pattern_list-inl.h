@@ -543,9 +543,7 @@ void url_pattern_list<regex_provider>::consider_route(
   if (best.route >= 0) {
     const detail::route_record& current =
         routes[static_cast<size_t>(best.route)];
-    if (!detail::outranks(candidate.kind_sequence, candidate.kind_length,
-                          route_index, current.kind_sequence,
-                          current.kind_length,
+    if (!detail::outranks(candidate.kind_rank, route_index, current.kind_rank,
                           static_cast<size_t>(best.route))) {
       return;
     }
