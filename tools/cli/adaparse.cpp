@@ -282,22 +282,18 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  // --output applies to a URL argument as well as to piped input. Diagnostics
+  // stay on stderr.
   if (result.count("get")) {
     std::string get_part = result["get"].as<std::string>();
-
-    auto print_lambda = [](const std::string& format_str, auto&&... args) {
-      fmt::print(fmt::runtime(format_str),
-                 std::forward<decltype(args)>(args)...);
-    };
-
-    return print_part(print_lambda, get_part, url.value()) ? EXIT_SUCCESS
-                                                           : EXIT_FAILURE;
-  };
+    return print_part(adaparse_print, get_part, url.value()) ? EXIT_SUCCESS
+                                                             : EXIT_FAILURE;
+  }
 
   if (to_diagram) {
-    fmt::print("{}\n", url->to_diagram());
+    adaparse_print("{}\n", url->to_diagram());
   } else {
-    fmt::print("{}\n", url->to_string());
+    adaparse_print("{}\n", url->to_string());
   }
 
   return EXIT_SUCCESS;
