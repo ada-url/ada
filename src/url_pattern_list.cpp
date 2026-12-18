@@ -570,7 +570,8 @@ bool build_aux_table(builder_tables& r, const std::vector<route_info>& routes) {
     route_record& rm = r.routes[w];
     rm.challenger_first = static_cast<uint32_t>(r.aux.size());
     for (const uint32_t c : aux_all) {
-      if (route_outranks(routes[c], c, winner, w) &&
+      if (url_pattern_list_detail::outranks(routes[c].kind_rank, c,
+                                            winner.kind_rank, w) &&
           co_matchable(winner, routes[c])) {
         if (r.aux.size() >= url_pattern_list_limits::max_aux_entries) {
           return false;
@@ -636,8 +637,9 @@ tl::expected<compiled_routes, errors> pack_arena(builder_tables& r) {
 // Fills route.kinds from route.segments.
 void compute_kind_sequence(route_info& route) {
   route.kinds.clear();
+  route.kinds.reserve(route.segments.size());
   for (const route_segment& s : route.segments) {
-    route.kinds.push_back(static_cast<uint8_t>(s.kind));
+    route.kinds.push_back(static_cast<char>(s.kind));
   }
 }
 
@@ -785,7 +787,7 @@ void finalize_route(route_info& route) {
 
 void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
                                route_info& route) {
-  std::vector<uint8_t> kinds;
+  std::string kinds;
   // The route's segment shape, as far as it is known: literal segments carry
   // their text, opaque ones (a ":name" group, alone or mixed with text) are
   // params. Exact while every group is a ":name" segment wildcard, which
@@ -805,7 +807,7 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
   // text closed it, i.e. the segment is exactly what was accumulated.
   const auto close = [&](bool complete) {
     if (open) {
-      kinds.push_back(current);
+      kinds.push_back(static_cast<char>(current));
       if (complete || exact) {
         shape.push_back(current == 0
                             ? route_segment{segment_kind::literal, literal}

@@ -77,7 +77,9 @@ struct route_info {
   // Capture group names, in capture order (params left to right, then the
   // wildcard group). Regexp-mode routes: filled from the compiled component.
   std::vector<std::string> group_names{};
-  std::vector<uint8_t> kinds{};
+  // One byte per segment kind (0 literal, 1 param, 2 wildcard). A string so
+  // that the usual short routes fit the small-string buffer.
+  std::string kinds{};
   uint32_t kind_rank = 0;
   url_pattern_list_detail::route_mode mode =
       url_pattern_list_detail::route_mode::sequential;
@@ -116,35 +118,18 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
 
 /**
  * Lexicographic order on kind sequences; a sequence that is a prefix of
- * another sorts first. Written as a plain loop: std::vector<uint8_t>'s
- * operator< is lowered to memcmp, which GCC 12 at -O3 flags with a false
+ * another sorts first. Written as a plain loop: a library comparison is
+ * lowered to memcmp, which GCC 12 at -O3 flags with a false
  * -Wstringop-overread.
  */
-inline bool kinds_less(const std::vector<uint8_t>& a,
-                       const std::vector<uint8_t>& b) noexcept {
+inline bool kinds_less(const std::string& a, const std::string& b) noexcept {
   const size_t n = a.size() < b.size() ? a.size() : b.size();
   for (size_t i = 0; i < n; i++) {
     if (a[i] != b[i]) {
-      return a[i] < b[i];
+      return static_cast<uint8_t>(a[i]) < static_cast<uint8_t>(b[i]);
     }
   }
   return a.size() < b.size();
-}
-
-/**
- * True when route `a` (at insertion index `a_index`) outranks route `b`:
- * lexicographically smaller kind sequence, insertion order as the tiebreak.
- * Works on the full kind sequences, so it does not need kind_rank to be set.
- */
-inline bool route_outranks(const route_info& a, size_t a_index,
-                           const route_info& b, size_t b_index) noexcept {
-  if (kinds_less(a.kinds, b.kinds)) {
-    return true;
-  }
-  if (kinds_less(b.kinds, a.kinds)) {
-    return false;
-  }
-  return a_index < b_index;
 }
 
 /**
