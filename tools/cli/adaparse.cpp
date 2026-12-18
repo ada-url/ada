@@ -240,12 +240,9 @@ int main(int argc, char** argv) {
     }
   };
 
-#ifdef _MSC_VER
-  if (!_isatty(_fileno(stdin))) {
-#else
-  if (!isatty(fileno(stdin))) {
-#endif
-    return piped_file(adaparse_print, result, stdin);
+  if (result.count("help")) {
+    fmt::print(stderr, "{}\n", options.help());
+    return EXIT_SUCCESS;
   }
 
   if (result.count("path")) {
@@ -261,8 +258,17 @@ int main(int argc, char** argv) {
     }
   }
 
-  // the first argument without an option name will be parsed into file
-  if (result.count("help") || !result.count("url")) {
+  // the first argument without an option name will be parsed into url
+  if (!result.count("url")) {
+    // Without a URL or a file, read the URLs from stdin when it is piped or
+    // redirected.
+#ifdef _MSC_VER
+    if (!_isatty(_fileno(stdin))) {
+#else
+    if (!isatty(fileno(stdin))) {
+#endif
+      return piped_file(adaparse_print, result, stdin);
+    }
     fmt::print(stderr, "{}\n", options.help());
     return EXIT_SUCCESS;
   }
