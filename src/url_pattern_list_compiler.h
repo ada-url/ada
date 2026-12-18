@@ -133,6 +133,23 @@ inline bool kinds_less(const std::string& a, const std::string& b) noexcept {
 }
 
 /**
+ * True when route `a` (at insertion index `a_index`) outranks route `b`:
+ * lexicographically smaller kind sequence, insertion order as the tiebreak.
+ * Works on the full kind sequences, so it does not need kind_rank to be set
+ * (the compiler itself compares the ranks, see build_aux_table).
+ */
+inline bool route_outranks(const route_info& a, size_t a_index,
+                           const route_info& b, size_t b_index) noexcept {
+  if (kinds_less(a.kinds, b.kinds)) {
+    return true;
+  }
+  if (kinds_less(b.kinds, a.kinds)) {
+    return false;
+  }
+  return a_index < b_index;
+}
+
+/**
  * Compiles the route set: builds the trie and its dispatch plans over the
  * trie-mode routes, the segment table, the auxiliary-route table with its
  * per-route challenger ranges, and packs everything into one arena. A node
