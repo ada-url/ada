@@ -251,7 +251,7 @@ int main(int argc, char** argv) {
     std::string formatted_str = fmt::format(
         fmt::runtime(format_str), std::forward<decltype(args)>(args)...);
     if (has_result) {
-      out.print(fmt::runtime(formatted_str));
+      out.print("{}", formatted_str);
     } else {
       fmt::print("{}", formatted_str);
     }
