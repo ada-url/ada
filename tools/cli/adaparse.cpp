@@ -80,13 +80,14 @@ bool print_part(Callable&& fmt_or_adaparse_print, std::string_view get_part,
 template <typename Callable>
 int piped_file(Callable&& adaparse_print, const cxxopts::ParseResult result,
                FILE* input_file) {
+  // A line and its newline character must fit in this buffer: input lines
+  // of 32 KiB or more (not counting the newline) are rejected.
   constexpr size_t cache_length = 32768;
   std::unique_ptr<char[]> cachebuffer(new char[cache_length]{});
 
   uint64_t before = nano();
 
   size_t total_bytes_read{0};
-  size_t bytes_read_this_loop_iteration{0};
   size_t offset{0};
   size_t lines{0};
   size_t blocks{0};
@@ -102,14 +103,22 @@ int piped_file(Callable&& adaparse_print, const cxxopts::ParseResult result,
   int input_fd = fileno(input_file);
 #endif
 
+  while (true) {
 #ifdef _MSC_VER
-  while ((bytes_read_this_loop_iteration =
-              _read(input_fd, cachebuffer.get() + offset,
-                    (unsigned int)(cache_length - offset)))) {
+    int read_result = _read(input_fd, cachebuffer.get() + offset,
+                            (unsigned int)(cache_length - offset));
 #else
-  while ((bytes_read_this_loop_iteration = read(
-              input_fd, cachebuffer.get() + offset, cache_length - offset))) {
+    ssize_t read_result =
+        read(input_fd, cachebuffer.get() + offset, cache_length - offset);
 #endif
+    if (read_result < 0) {
+      fmt::print(stderr, "Error reading input: {}\n", strerror(errno));
+      return EXIT_FAILURE;
+    }
+    if (read_result == 0) {
+      break;
+    }
+    size_t bytes_read_this_loop_iteration = size_t(read_result);
     total_bytes_read += bytes_read_this_loop_iteration;
     blocks++;
     size_t capacity = bytes_read_this_loop_iteration + offset;
@@ -127,7 +136,15 @@ int piped_file(Callable&& adaparse_print, const cxxopts::ParseResult result,
 
       lines++;
     }
-    if ((offset = li.tail()) > 0) {
+    if ((offset = li.tail()) == cache_length) {
+      // The buffer is full and holds no newline: the line is too long.
+      fmt::print(stderr,
+                 "Error: line {} is too long (lines must be shorter than {} "
+                 "bytes)\n",
+                 lines + 1, cache_length);
+      return EXIT_FAILURE;
+    }
+    if (offset > 0) {
       memmove(cachebuffer.get(), cachebuffer.get() + capacity - offset, offset);
     }
   }
@@ -252,9 +269,9 @@ int main(int argc, char** argv) {
     auto file_path = result["path"].as<std::string>();
     auto file = fopen(file_path.c_str(), "r");
     if (file) {
-      piped_file(adaparse_print, result, file);
+      int status = piped_file(adaparse_print, result, file);
       fclose(file);
-      return EXIT_SUCCESS;
+      return status;
     } else {
       fmt::print(stderr, "Error opening file: {}\n", strerror(errno));
       return EXIT_FAILURE;
