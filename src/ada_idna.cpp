@@ -5826,8 +5826,12 @@ bool verify_punycode(std::string_view input) {
   int32_t i = 0;
   int32_t bias = initial_bias;
   // grab ascii content
+  // RFC 3492 section 6.2 consumes the delimiter only "if more than zero code
+  // points were consumed", which punycode_to_utf32 spells the same way. With
+  // a leading delimiter nothing precedes it, so decoding starts at the
+  // delimiter itself, which is not a digit, and fails.
   size_t end_of_ascii = input.find_last_of('-');
-  if (end_of_ascii != std::string_view::npos) {
+  if (end_of_ascii != std::string_view::npos && end_of_ascii > 0) {
     for (uint8_t c : input.substr(0, end_of_ascii)) {
       if (c >= 0x80) {
         return false;

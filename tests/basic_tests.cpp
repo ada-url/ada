@@ -1590,6 +1590,31 @@ TEST(basic_tests, idna_mixed_label_xn_prefix_regression) {
   ASSERT_EQ(r2->get_href(), href) << "href must be idempotent after re-parse";
 }
 
+// Regression test for the Punycode delimiter rule of RFC 3492 section 6.2: the
+// delimiter is consumed only "if more than zero code points were consumed", so
+// a label body whose only '-' is its first byte is not valid Punycode.
+// verify_punycode used to skip that leading delimiter and report such input as
+// valid, disagreeing with punycode_to_utf32, which rejects it: an ACE label
+// such as "xn---kva" passed the allocation-free check and then failed to
+// decode.
+TEST(basic_tests, verify_punycode_leading_delimiter) {
+  const std::string_view rejected[] = {"-",    "-a",      "-ba",     "-kva",
+                                       "-11b", "-wgbh1c", "-mgbh0fb"};
+  for (const std::string_view input : rejected) {
+    std::u32string decoded;
+    ASSERT_FALSE(ada::idna::punycode_to_utf32(input, decoded)) << input;
+    ASSERT_FALSE(ada::idna::verify_punycode(input)) << input;
+  }
+  // A delimiter that is not the first byte still separates the basic code
+  // points from the extended part.
+  const std::string_view accepted[] = {"--", "--a", "-a--", "a", "kva"};
+  for (const std::string_view input : accepted) {
+    std::u32string decoded;
+    ASSERT_TRUE(ada::idna::punycode_to_utf32(input, decoded)) << input;
+    ASSERT_TRUE(ada::idna::verify_punycode(input)) << input;
+  }
+}
+
 // Regression test for parse_host fast paths not restoring is_valid=true.
 //
 // If a setter call fails (leaving is_valid=false) and a subsequent set_host
