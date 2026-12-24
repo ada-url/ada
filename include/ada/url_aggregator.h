@@ -228,7 +228,7 @@ struct url_aggregator : url_base {
    * @see https://github.com/servo/rust-url
    */
   [[nodiscard]] ada_really_inline const url_components& get_components()
-      const noexcept;
+      const noexcept ada_lifetime_bound;
 
   /**
    * Returns a JSON string representation of this URL for debugging.

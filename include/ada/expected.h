@@ -32,6 +32,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "ada/common_defs.h"
+
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #define TL_EXPECTED_EXCEPTIONS_ENABLED
 #endif
@@ -2005,36 +2007,36 @@ class expected : private detail::expected_move_assign_base<T, E>,
     }
   }
 
-  constexpr const T* operator->() const {
+  constexpr const T* operator->() const ada_lifetime_bound {
     TL_ASSERT(has_value());
     return valptr();
   }
-  TL_EXPECTED_11_CONSTEXPR T* operator->() {
+  TL_EXPECTED_11_CONSTEXPR T* operator->() ada_lifetime_bound {
     TL_ASSERT(has_value());
     return valptr();
   }
 
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  constexpr const U& operator*() const& {
+  constexpr const U& operator*() const& ada_lifetime_bound {
     TL_ASSERT(has_value());
     return val();
   }
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  TL_EXPECTED_11_CONSTEXPR U& operator*() & {
+      TL_EXPECTED_11_CONSTEXPR U& operator*() & ada_lifetime_bound {
     TL_ASSERT(has_value());
     return val();
   }
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  constexpr const U&& operator*() const&& {
+  constexpr const U&& operator*() const&& ada_lifetime_bound {
     TL_ASSERT(has_value());
     return std::move(val());
   }
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  TL_EXPECTED_11_CONSTEXPR U&& operator*() && {
+      TL_EXPECTED_11_CONSTEXPR U&& operator*() && ada_lifetime_bound {
     TL_ASSERT(has_value());
     return std::move(val());
   }
@@ -2044,28 +2046,28 @@ class expected : private detail::expected_move_assign_base<T, E>,
 
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  TL_EXPECTED_11_CONSTEXPR const U& value() const& {
+  TL_EXPECTED_11_CONSTEXPR const U& value() const& ada_lifetime_bound {
     if (!has_value())
       detail::throw_exception(bad_expected_access<E>(err().value()));
     return val();
   }
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  TL_EXPECTED_11_CONSTEXPR U& value() & {
+      TL_EXPECTED_11_CONSTEXPR U& value() & ada_lifetime_bound {
     if (!has_value())
       detail::throw_exception(bad_expected_access<E>(err().value()));
     return val();
   }
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  TL_EXPECTED_11_CONSTEXPR const U&& value() const&& {
+  TL_EXPECTED_11_CONSTEXPR const U&& value() const&& ada_lifetime_bound {
     if (!has_value())
       detail::throw_exception(bad_expected_access<E>(std::move(err()).value()));
     return std::move(val());
   }
   template <class U = T,
             detail::enable_if_t<!std::is_void<U>::value>* = nullptr>
-  TL_EXPECTED_11_CONSTEXPR U&& value() && {
+      TL_EXPECTED_11_CONSTEXPR U&& value() && ada_lifetime_bound {
     if (!has_value())
       detail::throw_exception(bad_expected_access<E>(std::move(err()).value()));
     return std::move(val());
