@@ -15,6 +15,12 @@ requirements on its input: "Must be valid ASCII or UTF-8 encoded."
 A valid bug report should not violate this requirement. Calling a
 private function cannot be sufficient for a valid bug report.
 
+We have internal functions, functions that are either defined
+as private, or undocumented in our README file. A potential
+mistake in such a function is only a bug if it can be triggered
+by calling a public function. For example, there cannot be a bug
+in a function that is never called by our public functions.
+
 ## Pre-commit Checklist
 
 Always run the clang-format and clang-tidy script before committing:
