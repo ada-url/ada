@@ -94,7 +94,7 @@ inline void url_search_params::append(const std::string_view key,
 inline size_t url_search_params::size() const noexcept { return params.size(); }
 
 inline std::optional<std::string_view> url_search_params::get(
-    const std::string_view key) {
+    const std::string_view key) ada_lifetime_bound {
   auto entry = std::ranges::find_if(
       params, [&key](const auto& param) { return param.first == key; });
 
@@ -284,21 +284,24 @@ inline void url_search_params::sort() {
   }
 }
 
-inline url_search_params_keys_iter url_search_params::get_keys() {
+inline url_search_params_keys_iter url_search_params::get_keys()
+    ada_lifetime_bound {
   return url_search_params_keys_iter(*this);
 }
 
 /**
  * @see https://url.spec.whatwg.org/#interface-urlsearchparams
  */
-inline url_search_params_values_iter url_search_params::get_values() {
+inline url_search_params_values_iter url_search_params::get_values()
+    ada_lifetime_bound {
   return url_search_params_values_iter(*this);
 }
 
 /**
  * @see https://url.spec.whatwg.org/#interface-urlsearchparams
  */
-inline url_search_params_entries_iter url_search_params::get_entries() {
+inline url_search_params_entries_iter url_search_params::get_entries()
+    ada_lifetime_bound {
   return url_search_params_entries_iter(*this);
 }
 

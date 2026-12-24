@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include "ada/common_defs.h"
+
 namespace ada {
 
 /**
@@ -115,7 +117,8 @@ struct url_search_params {
    * @return The value if found, or std::nullopt if not present.
    * @see https://url.spec.whatwg.org/#dom-urlsearchparams-get
    */
-  inline std::optional<std::string_view> get(std::string_view key);
+  inline std::optional<std::string_view> get(std::string_view key)
+      ada_lifetime_bound;
 
   /**
    * Returns all values for pairs with the given key.
@@ -168,28 +171,28 @@ struct url_search_params {
    * @return An iterator yielding string_view keys.
    * @note The iterator is invalidated if this object is modified.
    */
-  inline url_search_params_keys_iter get_keys();
+  inline url_search_params_keys_iter get_keys() ada_lifetime_bound;
 
   /**
    * Returns an iterator over all parameter values.
    * @return An iterator yielding string_view values.
    * @note The iterator is invalidated if this object is modified.
    */
-  inline url_search_params_values_iter get_values();
+  inline url_search_params_values_iter get_values() ada_lifetime_bound;
 
   /**
    * Returns an iterator over all key-value pairs.
    * @return An iterator yielding key-value pair views.
    * @note The iterator is invalidated if this object is modified.
    */
-  inline url_search_params_entries_iter get_entries();
+  inline url_search_params_entries_iter get_entries() ada_lifetime_bound;
 
   /**
    * C++ style conventional iterator support. const only because we
    * do not really want the params to be modified via the iterator.
    */
-  inline auto begin() const { return params.begin(); }
-  inline auto end() const { return params.end(); }
+  inline auto begin() const ada_lifetime_bound { return params.begin(); }
+  inline auto end() const ada_lifetime_bound { return params.end(); }
   inline auto front() const { return params.front(); }
   inline auto back() const { return params.back(); }
   inline auto operator[](size_t index) const { return params[index]; }

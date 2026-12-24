@@ -734,7 +734,7 @@ constexpr bool url_aggregator::cannot_have_credentials_or_port() const {
 }
 
 [[nodiscard]] ada_really_inline const ada::url_components&
-url_aggregator::get_components() const noexcept {
+url_aggregator::get_components() const noexcept ada_lifetime_bound {
   return components;
 }
 
