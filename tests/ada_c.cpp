@@ -423,6 +423,105 @@ TEST(ada_c, ada_strings_get_out_of_bounds) {
   SUCCEED();
 }
 
+// A failed allocation makes ada_parse and friends return NULL, so every
+// function must accept a NULL handle and behave as if it were invalid.
+TEST(ada_c, null_url_handle) {
+  std::string_view input = "https://example.com";
+  ada_url url = nullptr;
+
+  ASSERT_FALSE(ada_is_valid(url));
+  ASSERT_EQ(ada_copy(url), nullptr);
+  ASSERT_EQ(ada_get_components(url), nullptr);
+  ASSERT_EQ(ada_get_origin(url).data, nullptr);
+  ASSERT_EQ(ada_get_href(url).data, nullptr);
+  ASSERT_EQ(ada_get_username(url).data, nullptr);
+  ASSERT_EQ(ada_get_password(url).data, nullptr);
+  ASSERT_EQ(ada_get_port(url).data, nullptr);
+  ASSERT_EQ(ada_get_hash(url).data, nullptr);
+  ASSERT_EQ(ada_get_host(url).data, nullptr);
+  ASSERT_EQ(ada_get_hostname(url).data, nullptr);
+  ASSERT_EQ(ada_get_pathname(url).data, nullptr);
+  ASSERT_EQ(ada_get_search(url).data, nullptr);
+  ASSERT_EQ(ada_get_protocol(url).data, nullptr);
+  ASSERT_EQ(ada_get_host_type(url), 0);
+  ASSERT_EQ(ada_get_scheme_type(url), 0);
+
+  ASSERT_FALSE(ada_set_href(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_host(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_hostname(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_protocol(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_username(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_password(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_port(url, input.data(), input.size()));
+  ASSERT_FALSE(ada_set_pathname(url, input.data(), input.size()));
+  ada_set_search(url, input.data(), input.size());
+  ada_set_hash(url, input.data(), input.size());
+  ada_clear_port(url);
+  ada_clear_hash(url);
+  ada_clear_search(url);
+
+  ASSERT_FALSE(ada_has_credentials(url));
+  ASSERT_FALSE(ada_has_empty_hostname(url));
+  ASSERT_FALSE(ada_has_hostname(url));
+  ASSERT_FALSE(ada_has_non_empty_username(url));
+  ASSERT_FALSE(ada_has_non_empty_password(url));
+  ASSERT_FALSE(ada_has_port(url));
+  ASSERT_FALSE(ada_has_password(url));
+  ASSERT_FALSE(ada_has_hash(url));
+  ASSERT_FALSE(ada_has_search(url));
+
+  ada_free(url);
+  SUCCEED();
+}
+
+TEST(ada_c, null_search_params_handle) {
+  std::string_view key = "a";
+  std::string_view value = "b";
+  ada_url_search_params params = nullptr;
+
+  ASSERT_EQ(ada_search_params_size(params), 0);
+  ASSERT_EQ(ada_search_params_to_string(params).data, nullptr);
+  ada_search_params_sort(params);
+  ada_search_params_reset(params, key.data(), key.size());
+  ada_search_params_append(params, key.data(), key.size(), value.data(),
+                           value.size());
+  ada_search_params_set(params, key.data(), key.size(), value.data(),
+                        value.size());
+  ada_search_params_remove(params, key.data(), key.size());
+  ada_search_params_remove_value(params, key.data(), key.size(), value.data(),
+                                 value.size());
+  ASSERT_FALSE(ada_search_params_has(params, key.data(), key.size()));
+  ASSERT_FALSE(ada_search_params_has_value(params, key.data(), key.size(),
+                                           value.data(), value.size()));
+  ASSERT_EQ(ada_search_params_get(params, key.data(), key.size()).data,
+            nullptr);
+
+  ada_strings all = ada_search_params_get_all(params, key.data(), key.size());
+  ASSERT_EQ(ada_strings_size(all), 0);
+  ASSERT_EQ(ada_strings_get(all, 0).data, nullptr);
+  ada_free_strings(all);
+
+  ada_url_search_params_keys_iter keys = ada_search_params_get_keys(params);
+  ASSERT_FALSE(ada_search_params_keys_iter_has_next(keys));
+  ASSERT_EQ(ada_search_params_keys_iter_next(keys).data, nullptr);
+  ada_free_search_params_keys_iter(keys);
+
+  ada_url_search_params_values_iter values =
+      ada_search_params_get_values(params);
+  ASSERT_FALSE(ada_search_params_values_iter_has_next(values));
+  ASSERT_EQ(ada_search_params_values_iter_next(values).data, nullptr);
+  ada_free_search_params_values_iter(values);
+
+  ada_url_search_params_entries_iter entries =
+      ada_search_params_get_entries(params);
+  ASSERT_FALSE(ada_search_params_entries_iter_has_next(entries));
+  ASSERT_EQ(ada_search_params_entries_iter_next(entries).key.data, nullptr);
+  ada_free_search_params_entries_iter(entries);
+
+  ada_free_search_params(params);
+  SUCCEED();
+}
+
 TEST(ada_c, ada_get_version) {
   std::string_view raw = ada_get_version();
   ada_version_components parsed = ada_get_version_components();
