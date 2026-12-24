@@ -634,12 +634,17 @@ tl::expected<compiled_routes, errors> pack_arena(builder_tables& r) {
   return out;
 }
 
-// Fills route.kinds from route.segments.
+void clear_kinds(route_info& route) noexcept {
+  route.kind_prefix = 0;
+  route.kind_tail.clear();
+  route.kind_count = 0;
+}
+
+// Fills the kind sequence of the route from route.segments.
 void compute_kind_sequence(route_info& route) {
-  route.kinds.clear();
-  route.kinds.reserve(route.segments.size());
+  clear_kinds(route);
   for (const route_segment& s : route.segments) {
-    route.kinds.push_back(static_cast<char>(s.kind));
+    append_kind(route, static_cast<uint8_t>(s.kind));
   }
 }
 
@@ -652,13 +657,12 @@ void assign_kind_ranks(std::vector<route_info>& routes) {
     by_kinds[i] = static_cast<uint32_t>(i);
   }
   std::sort(by_kinds.begin(), by_kinds.end(), [&](uint32_t a, uint32_t b) {
-    return kinds_less(routes[a].kinds, routes[b].kinds);
+    return kinds_less(routes[a], routes[b]);
   });
   uint32_t rank = 0;
   for (size_t k = 0; k < by_kinds.size(); k++) {
     // Sorted, so neighbours either compare equal or the earlier one is less.
-    if (k > 0 &&
-        kinds_less(routes[by_kinds[k - 1]].kinds, routes[by_kinds[k]].kinds)) {
+    if (k > 0 && kinds_less(routes[by_kinds[k - 1]], routes[by_kinds[k]])) {
       rank++;
     }
     routes[by_kinds[k]].kind_rank = rank;
@@ -787,7 +791,7 @@ void finalize_route(route_info& route) {
 
 void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
                                route_info& route) {
-  std::string kinds;
+  clear_kinds(route);
   // The route's segment shape, as far as it is known: literal segments carry
   // their text, opaque ones (a ":name" group, alone or mixed with text) are
   // params. Exact while every group is a ":name" segment wildcard, which
@@ -807,7 +811,7 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
   // text closed it, i.e. the segment is exactly what was accumulated.
   const auto close = [&](bool complete) {
     if (open) {
-      kinds.push_back(static_cast<char>(current));
+      append_kind(route, current);
       if (complete || exact) {
         shape.push_back(current == 0
                             ? route_segment{segment_kind::literal, literal}
@@ -868,7 +872,7 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
           part.modifier != url_pattern_part_modifier::zero_or_more;
       close(must_occur && part.prefix == "/");
       tail_known = false;
-      kinds.push_back(2);
+      append_kind(route, 2);
       break;
     }
     if (part.type == url_pattern_part_type::FIXED_TEXT) {
@@ -883,7 +887,6 @@ void approximate_kind_sequence(const std::vector<url_pattern_part>& parts,
     }
   }
   close(exact);
-  route.kinds = std::move(kinds);
   route.mode = route_mode::regexp;
   route.all_literal = false;
   route.segments.clear();
