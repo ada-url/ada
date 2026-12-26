@@ -206,7 +206,8 @@ struct url : url_base {
    * @return A string_view pointing to the path.
    * @see https://url.spec.whatwg.org/#dom-url-pathname
    */
-  [[nodiscard]] constexpr std::string_view get_pathname() const noexcept;
+  [[nodiscard]] constexpr std::string_view get_pathname() const noexcept
+      ada_lifetime_bound;
 
   /**
    * Returns the byte length of the pathname without creating a string.

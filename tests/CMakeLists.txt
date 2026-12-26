@@ -12,6 +12,18 @@ ${FIND} include src tests tools benchmarks \\( -name '*.h' -o -name '*.txt' -o -
   )
 endif()
 
+#
+# Clang must report the views that outlive the object they point into
+#
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 17)
+  add_test(
+      NAME dangling_views
+      COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -I${PROJECT_SOURCE_DIR}/include
+              -fsyntax-only -Xclang -verify ${CMAKE_CURRENT_SOURCE_DIR}/dangling_views.cpp
+  )
+endif()
+
 add_subdirectory(wpt)
 
 set(ADA_TEST_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../)

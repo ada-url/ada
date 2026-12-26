@@ -48,7 +48,8 @@ inline std::ostream& operator<<(std::ostream& out, const ada::url& u) {
   return path.size();
 }
 
-[[nodiscard]] constexpr std::string_view url::get_pathname() const noexcept {
+[[nodiscard]] constexpr std::string_view url::get_pathname() const noexcept
+    ada_lifetime_bound {
   return path;
 }
 

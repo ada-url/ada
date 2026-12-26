@@ -105,6 +105,9 @@ Given a list of URLs, one by line, we may query the normalized URL string (`href
 cat dragonball_url.txt | adaparse --get href
 ```
 
+Each input line, not counting its newline character, must be shorter than 32 KiB (32,768 bytes).
+If a longer line is found, `adaparse` prints an error and exits with a failure status.
+
 Output:
 ```
 http://www.goku.com
