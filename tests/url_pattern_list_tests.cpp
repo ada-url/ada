@@ -1124,8 +1124,7 @@ TEST(url_pattern_list, overlapping_param_routes_keep_specificity_order) {
 }
 
 TEST(url_pattern_list, kind_sequences_beyond_the_packed_prefix) {
-  // Kind sequences pack at most 32 segments and kind lengths saturate at
-  // 255: patterns beyond both caps must still build and match exactly.
+  // Patterns with hundreds of segments must still build and match exactly.
   std::string longpat;
   for (int i = 0; i < 260; i++) {
     longpat += "/x";
@@ -1145,6 +1144,45 @@ TEST(url_pattern_list, kind_sequences_beyond_the_packed_prefix) {
   reinput += "/77";
   EXPECT_EQ(list.match(reinput).route_index, 1);
   EXPECT_EQ(list.match(reinput + "x").route_index, -1);
+}
+
+TEST(url_pattern_list, specificity_after_the_32nd_segment) {
+  // Routes that share their first 32 segments and differ only after them
+  // are still ordered by kind: a static segment beats a ":param", which
+  // beats a "*", whatever the insertion order.
+  std::string prefix;
+  for (int i = 0; i < 32; i++) {
+    prefix += "/a";
+  }
+  const std::string param = prefix + "/:id";
+  const std::string literal = prefix + "/new";
+  const std::string wildcard = prefix + "/*";
+  const std::string regexp = prefix + "/(\\d+)";
+  const std::string literal_42 = prefix + "/42";
+  const std::string deeper = prefix + "/:x/b";
+  const std::string deeper_literal = prefix + "/new/:y";
+  {
+    auto list = make_list({param, literal});
+    EXPECT_EQ(list.match(prefix + "/new").route_index, 1);
+    EXPECT_EQ(list.match(prefix + "/old").route_index, 0);
+  }
+  {
+    auto list = make_list({wildcard, param});
+    EXPECT_EQ(list.match(prefix + "/new").route_index, 1);
+    EXPECT_EQ(list.match(prefix + "/new/b").route_index, 0);
+  }
+  {
+    // Regexp routes take part in the same order.
+    auto list = make_list({regexp, literal_42});
+    EXPECT_EQ(list.match(prefix + "/42").route_index, 1);
+    EXPECT_EQ(list.match(prefix + "/43").route_index, 0);
+  }
+  {
+    // The 33rd segment decides, even with more segments after it.
+    auto list = make_list({deeper, deeper_literal});
+    EXPECT_EQ(list.match(prefix + "/new/b").route_index, 1);
+    EXPECT_EQ(list.match(prefix + "/old/b").route_index, 0);
+  }
 }
 
 TEST(url_pattern_list, sequential_wildcard_still_needs_its_segment) {
