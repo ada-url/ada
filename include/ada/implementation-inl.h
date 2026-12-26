@@ -130,13 +130,12 @@ parse_url_pattern_list(std::span<const url_pattern<regex_provider>> patterns) {
     if (pattern.ignore_case() != ignore_case) {
       return tl::unexpected(errors::type_error);  // one flag per list
     }
-    if (url_pattern_list_detail::pathname_string_is_faithful(pattern)) {
-      texts.emplace_back(pattern.get_pathname());
-    } else {
-      // "*" compiles to a regexp route with no known segment shape (ranked
-      // like a "*" route), which then runs the pattern's own component.
-      texts.emplace_back("*");
-    }
+    // "*" compiles to a regexp route with no known segment shape (ranked like
+    // a "*" route), which then runs the pattern's own component.
+    texts.emplace_back(
+        url_pattern_list_detail::pathname_string_is_faithful(pattern)
+            ? pattern.get_pathname()
+            : std::string_view("*"));
   }
   auto list =
       url_pattern_list<regex_provider>::create(std::move(texts), ignore_case);
