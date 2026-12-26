@@ -303,7 +303,8 @@ void compile_route_records(builder_tables& r,
   for (size_t i = 0; i < routes.size(); i++) {
     const route_info& rt = routes[i];
     route_record& rm = r.routes[i];
-    rm.kind_rank = rt.kind_rank;
+    rm.kind_sequence = rt.kind_rank;
+    rm.kind_length = 0;
     rm.mode = rt.mode;
     rm.wild = rt.has_wildcard ? 1 : 0;
     if (rt.mode == route_mode::regexp) {
@@ -570,8 +571,8 @@ bool build_aux_table(builder_tables& r, const std::vector<route_info>& routes) {
     route_record& rm = r.routes[w];
     rm.challenger_first = static_cast<uint32_t>(r.aux.size());
     for (const uint32_t c : aux_all) {
-      if (url_pattern_list_detail::outranks(routes[c].kind_rank, c,
-                                            winner.kind_rank, w) &&
+      if (url_pattern_list_detail::outranks(routes[c].kind_rank, 0, c,
+                                            winner.kind_rank, 0, w) &&
           co_matchable(winner, routes[c])) {
         if (r.aux.size() >= url_pattern_list_limits::max_aux_entries) {
           return false;
