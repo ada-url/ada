@@ -1595,6 +1595,59 @@ TEST(url_pattern_list, url_pattern_objects_carry_ignore_case) {
   EXPECT_EQ(mixed.error(), ada::errors::type_error);
 }
 
+TEST(url_pattern_list, url_pattern_objects_keep_their_pathname_meaning) {
+  // The pathname string of a url_pattern does not always mean the same as
+  // its compiled pathname component when compiled again as a special-scheme
+  // pathname: a non-special scheme uses the opaque-path rules, "{}?" between
+  // two fixed parts is dropped from the string, and "\n" between two
+  // wildcards canonicalizes to nothing. The list must still answer like the
+  // pattern itself.
+  struct test_case {
+    ada::url_pattern_init init;
+    std::vector<std::string_view> inputs;
+  };
+  std::vector<test_case> cases = {
+      {{.protocol = "foo", .pathname = "/a/:x"}, {"/a/b/c", "/a/b", "/a/"}},
+      {{.protocol = "foo", .pathname = "/a/:x?"}, {"/a/b/c", "/a/b", "/a"}},
+      {{.protocol = "foo", .pathname = "/a/./b/c"}, {"/a/b/c", "/a/./b/c"}},
+      {{.protocol = "foo", .pathname = "/a/../b"}, {"/b", "/a/../b"}},
+      {{.pathname = "/a/{}?.."}, {"/", "/a/..", "/a/", "/a"}},
+      {{.pathname = "/*\n*+"}, {"/x", "/", "/x/y", ""}},
+      {{.pathname = "/users/:id"}, {"/users/1", "/users/1/2", "/users/"}},
+      {{.protocol = "https", .pathname = "/files/*"}, {"/files/a/b", "/x"}},
+  };
+  for (auto& c : cases) {
+    auto pattern = ada::parse_url_pattern<regex_provider>(c.init);
+    ASSERT_TRUE(pattern.has_value()) << *c.init.pathname;
+    std::vector<ada::url_pattern<regex_provider>> one;
+    one.push_back(*pattern);
+    auto list = ada::parse_url_pattern_list<regex_provider>(
+        std::span<const ada::url_pattern<regex_provider>>(one));
+    ASSERT_TRUE(list.has_value()) << *c.init.pathname;
+    EXPECT_EQ(list->pattern(0), pattern->get_pathname());
+    for (std::string_view input : c.inputs) {
+      const auto expected = pattern->pathname_component.fast_match(input);
+      const auto m = list->match(input);
+      EXPECT_EQ(m.has_match(), expected.has_value())
+          << *c.init.pathname << " on " << input;
+      if (m.has_match() && expected && m.regexp_route) {
+        EXPECT_EQ(m.regexp_groups, *expected);
+      }
+    }
+  }
+  // A pathname string that means the same keeps the fast path.
+  auto users = ada::parse_url_pattern<regex_provider>(
+      ada::url_pattern_init{.pathname = "/users/:id"});
+  ASSERT_TRUE(users.has_value());
+  std::vector<ada::url_pattern<regex_provider>> objects{*users};
+  auto list = ada::parse_url_pattern_list<regex_provider>(
+      std::span<const ada::url_pattern<regex_provider>>(objects));
+  ASSERT_TRUE(list.has_value());
+  auto m = list->match("/users/7");
+  EXPECT_EQ(m.route_index, 0);
+  EXPECT_FALSE(m.regexp_route);
+}
+
 // ---------------------------------------------------------------------------
 // Matcher-internal sweeps: the SWAR segment scan, short-tail compares and
 // the root first-byte index.
