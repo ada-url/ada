@@ -8,6 +8,7 @@
 
 #include "ada/expected.h"
 #include "ada/implementation.h"
+#include "ada/url_pattern_helpers.h"
 #include "ada/url_pattern_list.h"
 
 #include <cstddef>
@@ -85,6 +86,40 @@ parse_url_pattern_list(std::span<const std::string_view> pathname_patterns,
   return list;
 }
 
+namespace url_pattern_list_detail {
+
+// True when the pathname string of `pattern`, compiled again as a
+// special-scheme pathname (as parse_url_pattern_list compiles a string),
+// means the same as the pattern's own compiled pathname component.
+template <url_pattern_regex::regex_concept regex_provider>
+bool pathname_string_is_faithful(const url_pattern<regex_provider>& pattern) {
+  // Without a special scheme the pathname was compiled with the opaque-path
+  // rules (a ":name" may span '/', dot segments are kept).
+  bool special = false;
+  for (const std::string_view scheme :
+       {"http", "https", "ws", "wss", "ftp", "file"}) {
+    if (pattern.protocol_component.fast_test(scheme)) {
+      special = true;
+      break;
+    }
+  }
+  if (!special) {
+    return false;
+  }
+  // The pattern string drops what matches only "" (such as "{}?") and fixed
+  // parts are canonicalized one by one, so parsing it again can change its
+  // meaning ("/a/{}?.." gives "/a/..", which is "/") or fail ("/*\n*+"
+  // gives "/**+"). Keep it only when it parses back to the same string.
+  auto options = url_pattern_compile_component_options::PATHNAME;
+  const std::string_view text = pattern.get_pathname();
+  auto parts = url_pattern_helpers::parse_pattern_string(
+      text, options, url_pattern_helpers::canonicalize_pathname);
+  return parts &&
+         url_pattern_helpers::generate_pattern_string(*parts, options) == text;
+}
+
+}  // namespace url_pattern_list_detail
+
 template <url_pattern_regex::regex_concept regex_provider>
 ada_warn_unused tl::expected<url_pattern_list<regex_provider>, errors>
 parse_url_pattern_list(std::span<const url_pattern<regex_provider>> patterns) {
@@ -95,7 +130,12 @@ parse_url_pattern_list(std::span<const url_pattern<regex_provider>> patterns) {
     if (pattern.ignore_case() != ignore_case) {
       return tl::unexpected(errors::type_error);  // one flag per list
     }
-    texts.emplace_back(pattern.get_pathname());
+    // "*" compiles to a regexp route with no known segment shape (ranked like
+    // a "*" route), which then runs the pattern's own component.
+    texts.emplace_back(
+        url_pattern_list_detail::pathname_string_is_faithful(pattern)
+            ? pattern.get_pathname()
+            : std::string_view("*"));
   }
   auto list =
       url_pattern_list<regex_provider>::create(std::move(texts), ignore_case);
@@ -108,6 +148,7 @@ parse_url_pattern_list(std::span<const url_pattern<regex_provider>> patterns) {
       list->compiled_.template section<url_pattern_list_detail::route_record>(
           list->compiled_.routes_offset);
   for (size_t i = 0; i < patterns.size(); i++) {
+    list->patterns_[i] = patterns[i].get_pathname();  // not the "*" stand-in
     if (routes[i].regexp_component < 0) {
       continue;
     }
