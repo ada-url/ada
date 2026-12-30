@@ -139,6 +139,35 @@ TEST(wpt_urlpattern_tests, init_hash_preserves_leading_number_sign) {
   EXPECT_EQ(pattern->test(input), true);
 }
 
+// A hostname pattern that is an IPv6 address is compiled with the hostname
+// options, so a ":name" group inside it stops at U+002E (.) like every other
+// hostname group.
+TEST(wpt_urlpattern_tests, ipv6_hostname_pattern_uses_hostname_options) {
+  ada::url_pattern_init init;
+  init.hostname = "{[}?:host{]}?";
+  auto pattern = ada::parse_url_pattern<regex_provider>(init);
+  ASSERT_TRUE(pattern);
+
+  ada::url_pattern_init input;
+  input.hostname = "ab";
+  EXPECT_EQ(pattern->test(input), true);
+  input.hostname = "[::1]";
+  EXPECT_EQ(pattern->test(input), true);
+  input.hostname = "a.b";
+  EXPECT_EQ(pattern->test(input), false);
+
+  EXPECT_EQ(pattern->test(std::string_view("https://ab/")), true);
+  EXPECT_EQ(pattern->test(std::string_view("https://[::1]/")), true);
+  EXPECT_EQ(pattern->test(std::string_view("https://example.com/")), false);
+
+  auto result = pattern->exec(std::string_view("https://[::1]/"));
+  ASSERT_TRUE(result);
+  ASSERT_TRUE(result->has_value());
+  auto& hostname_groups = result->value().hostname.groups;
+  ASSERT_EQ(hostname_groups.size(), 1u);
+  EXPECT_EQ(hostname_groups.at("host").value_or(""), "::1");
+}
+
 // Test that patterns with multiple named groups correctly map values.
 // This ensures the capture group index tracking works properly when
 // there are multiple parts generating capture groups.
