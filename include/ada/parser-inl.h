@@ -164,7 +164,7 @@ tl::expected<url_pattern<regex_provider>, errors> parse_url_pattern_impl(
     auto hostname_component = url_pattern_component<regex_provider>::compile(
         processed_init->hostname.value(),
         url_pattern_helpers::canonicalize_ipv6_hostname,
-        url_pattern_compile_component_options::DEFAULT);
+        url_pattern_compile_component_options::HOSTNAME);
     if (!hostname_component) {
       ada_log("url_pattern_component::compile failed for ipv6 hostname ",
               processed_init->hostname.value());
