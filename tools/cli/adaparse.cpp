@@ -62,10 +62,10 @@ bool print_part(Callable&& fmt_or_adaparse_print, std::string_view get_part,
     } else if (get_part == "hostname") {
       fmt_or_adaparse_print("{}\n", url.get_hostname());
       return true;
+    } else if (get_part == "username") {
+      fmt_or_adaparse_print("{}\n", url.get_username());
+      return true;
     }
-  } else if (get_part == "username") {
-    fmt_or_adaparse_print("{}\n", url.get_username());
-    return true;
   }
 
   fmt::print(stderr, "\"{}\" not found\n", get_part);
