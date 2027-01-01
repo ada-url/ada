@@ -143,35 +143,6 @@ template <bool has_state_override>
     }
   }
 
-  if constexpr (has_state_override) {
-    // The protocol setter steps are to basic URL parse the given value,
-    // followed by U+003A (:), with this's URL as url and scheme start state as
-    // state override.
-    // If state override is given, then:
-    // Set url's scheme to buffer.
-    // If url's port is url's scheme's default port, then set url's port to
-    // null.
-    // Return.
-    // The non-failure termination earlier in this state is an intentional
-    // difference for defining that setter.
-    // https://github.com/ada-url/ada/issues/1408
-    if (type == ada::scheme::type::FILE) {
-      // If host is "localhost", then set host to the empty string.
-      if (get_hostname() == "localhost") {
-        clear_hostname();
-      }
-      const std::string_view pathname = get_pathname();
-      // If url's scheme is "file", url's path is empty, and buffer is a
-      // Windows drive letter, then replace the second code point in buffer
-      // with U+003A (:).
-      if (pathname.size() >= 3 && pathname[2] == '|') {
-        const std::string_view drive(pathname.data() + 1, pathname.size() - 1);
-        if (checkers::is_windows_drive_letter(drive)) {
-          buffer[components.pathname_start + 2] = ':';
-        }
-      }
-    }
-  }
   ADA_ASSERT_TRUE(validate());
   return true;
 }
@@ -275,8 +246,35 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     if (needs_rollback_snapshot(view.size())) {
       saved_url = *this;
     }
+    const std::string_view scheme(view.data(), pointer - view.begin());
+    const bool target_is_file =
+        scheme.size() == 4 && (scheme[0] | 0x20) == 'f' &&
+        (scheme[1] | 0x20) == 'i' && (scheme[2] | 0x20) == 'l' &&
+        (scheme[3] | 0x20) == 'e';
+    if (target_is_file && !saved_url) {
+      saved_url = *this;
+    }
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
+    if (result && type == ada::scheme::type::FILE) {
+      // Basic URL parse the given value with this's URL as url and hostname
+      // state as state override.
+      // If state override is given and url's scheme is "file", then decrease
+      // pointer by 1 and set state to file host state.
+      std::string hostname(get_hostname());
+      result = set_hostname(hostname);
+      if (result) {
+        // Empty this's URL's path.
+        // Basic URL parse the given value with this's URL as url and path start
+        // state as state override.
+        std::string pathname(get_pathname());
+        result = set_pathname(pathname);
+      }
+      if (!result && saved_url) {
+        *this = std::move(*saved_url);
+        return false;
+      }
+    }
     if (result && saved_url && buffer.size() > ada::get_max_input_length()) {
       *this = std::move(*saved_url);
       return false;
