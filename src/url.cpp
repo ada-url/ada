@@ -619,7 +619,6 @@ bool url::needs_rollback_snapshot(size_t input_len) const noexcept {
 
 template <bool override_hostname>
 bool url::set_host_or_hostname(const std::string_view input) {
-  // If this's URL has an opaque path, then return.
   if (has_opaque_path) {
     return false;
   }
@@ -641,8 +640,8 @@ bool url::set_host_or_hostname(const std::string_view input) {
     return true;
   };
 
-  // If state override is given and url's scheme is "file", then decrease
-  // pointer by 1 and set state to file host state.
+  // If url's scheme is "file", then set state to file host state, instead of
+  // host state.
   if (type != ada::scheme::type::FILE) {
     std::string_view host_view(_host.data(), _host.length());
     auto [location, found_colon] =
@@ -747,8 +746,6 @@ bool url::set_host(const std::string_view input) {
 }
 
 bool url::set_hostname(const std::string_view input) {
-  // Basic URL parse the given value with this's URL as url and hostname state
-  // as state override.
   return set_host_or_hostname<true>(input);
 }
 
@@ -873,15 +870,11 @@ bool url::set_pathname(const std::string_view input) {
   if (helpers::overlaps(input, path)) {
     return set_pathname(std::string(input));
   }
-  // If this's URL has an opaque path, then return.
   if (has_opaque_path) {
     return false;
   }
   auto previous_path = std::move(path);
-  // Empty this's URL's path.
   path.clear();
-  // Basic URL parse the given value with this's URL as url and path start
-  // state as state override.
   parse_path(input);
   if (get_href_size() > ada::get_max_input_length()) {
     path = std::move(previous_path);
@@ -889,16 +882,6 @@ bool url::set_pathname(const std::string_view input) {
   }
   return true;
 }
-
-namespace {
-
-bool url_pathname_has_file_drive_bar(std::string_view pathname) noexcept {
-  return pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
-         checkers::is_windows_drive_letter(
-             std::string_view(pathname.data() + 1, pathname.size() - 1));
-}
-
-}  // namespace
 
 bool url::set_protocol(const std::string_view input) {
   std::string view(input);
@@ -927,15 +910,24 @@ bool url::set_protocol(const std::string_view input) {
     // followed by U+003A (:), with this's URL as url and scheme start state as
     // state override.
     bool result = parse_scheme<true>(scheme);
-    // Scheme state returns after the scheme update when state override is
-    // given. Clear a localhost host and rewrite a leading Windows drive
-    // letter so the serialized URL parses back to the same result.
+    // If state override is given, then:
+    // If url's port is url's scheme's default port, then set url's port to
+    // null.
+    // Return.
+    // The protocol setter stops there. The steps below then make the
+    // serialized URL parse back to the same URL.
     // https://github.com/ada-url/ada/issues/1408
     if (result && type == ada::scheme::type::FILE) [[unlikely]] {
       if (host == "localhost") {
-        host = "";
+        // If host is "localhost", then set host to the empty string.
+        host->clear();
       }
-      if (url_pathname_has_file_drive_bar(path)) {
+      if (checkers::pathname_has_file_drive_bar(path)) {
+        // If url's scheme is "file", url's path is empty, and buffer is a
+        // Windows drive letter, then replace the second code point in buffer
+        // with U+003A (:).
+        // The path is already populated, so only that drive-letter bar is
+        // rewritten.
         path[2] = ':';
       }
     }
