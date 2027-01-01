@@ -84,6 +84,22 @@ jobs:
       build_type: Release
       testing: 'OFF'
 
+  # Some users (e.g., Node.js) build ada with C++ exceptions disabled. The tests
+  # use exceptions, so this only builds the library.
+  no-exceptions:
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++-12, clang++-15]
+    name: no-exceptions (${{ matrix.cxx }})
+    uses: ./.github/workflows/_build.yaml
+    with:
+      runner: ubuntu-22.04
+      cxx: ${{ matrix.cxx }}
+      cxxflags: '-fno-exceptions'
+      build_type: Release
+      testing: 'OFF'
+
   # Address Sanitizer
   sanitized:
     strategy:
