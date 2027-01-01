@@ -52,14 +52,6 @@ ADA_ATTRIBUTE_NOINLINE bool url_aggregator_needs_file_protocol_normalization(
   return url_aggregator_pathname_has_file_drive_bar(value.get_pathname());
 }
 
-ADA_ATTRIBUTE_NOINLINE bool url_aggregator_reapply_file_protocol_components(
-    ada::url_aggregator& value) {
-  if (value.get_hostname() == "localhost" && !value.set_hostname("localhost")) {
-    return false;
-  }
-  return true;
-}
-
 }  // namespace
 
 namespace ada {
@@ -285,18 +277,16 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
     if (result && needs_file_normalization) [[unlikely]] {
-      result = url_aggregator_reapply_file_protocol_components(*this);
-      if (result &&
-          url_aggregator_pathname_has_file_drive_bar(get_pathname())) {
+      if (get_hostname() == "localhost") {
+        // If host is "localhost", then set host to the empty string.
+        clear_hostname();
+      }
+      if (url_aggregator_pathname_has_file_drive_bar(get_pathname())) {
         // If url's scheme is "file", url's path is empty, and buffer is a
         // Windows drive letter, then replace the second code point in buffer
         // with U+003A (:).
         buffer[components.pathname_start + 2] = ':';
         ADA_ASSERT_TRUE(validate());
-      }
-      if (!result && saved_url) {
-        *this = std::move(*saved_url);
-        return false;
       }
     }
     if (result && saved_url && buffer.size() > ada::get_max_input_length()) {
