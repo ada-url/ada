@@ -339,21 +339,17 @@ ada_really_inline bool url::parse_scheme(const std::string_view input) {
     // serialize/parse is identity after the setter.
     // https://github.com/ada-url/ada/issues/1408
     if (type == ada::scheme::type::FILE) {
-      if (host.has_value()) {
-        std::string_view hostname(*host);
-        if (hostname == "localhost") {
-          host->clear();
-          host_type = DEFAULT;
-        }
+      // File URLs map the host "localhost" to the empty host.
+      if (host.has_value() && std::string_view(*host) == "localhost") {
+        host->clear();
+        host_type = DEFAULT;
       }
-      if (path.size() >= 3) {
-        if (path[0] == '/') {
-          if (path[2] == '|') {
-            std::string_view drive(path.data() + 1, path.size() - 1);
-            if (checkers::is_windows_drive_letter(drive)) {
-              path[2] = ':';
-            }
-          }
+      // File parsing rewrites a leading Windows drive letter "c|" to "c:".
+      // A special URL path starts with '/', so the drive letter is at index 1.
+      if (path.size() >= 3 && path[2] == '|') {
+        const std::string_view drive(path.data() + 1, path.size() - 1);
+        if (checkers::is_windows_drive_letter(drive)) {
+          path[2] = ':';
         }
       }
     }

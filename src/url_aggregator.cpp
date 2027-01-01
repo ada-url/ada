@@ -151,19 +151,15 @@ template <bool has_state_override>
     // serialize/parse is identity after the setter.
     // https://github.com/ada-url/ada/issues/1408
     if (type == ada::scheme::type::FILE) {
-      std::string_view hostname = get_hostname();
-      if (hostname == "localhost") {
+      if (get_hostname() == "localhost") {
         clear_hostname();
       }
-      std::string_view pathname = get_pathname();
-      if (pathname.size() >= 3) {
-        if (pathname[0] == '/') {
-          if (pathname[2] == '|') {
-            std::string_view drive = pathname.substr(1);
-            if (checkers::is_windows_drive_letter(drive)) {
-              buffer[components.pathname_start + 2] = ':';
-            }
-          }
+      const std::string_view pathname = get_pathname();
+      // A special URL path starts with '/', so the drive letter is at index 1.
+      if (pathname.size() >= 3 && pathname[2] == '|') {
+        const std::string_view drive(pathname.data() + 1, pathname.size() - 1);
+        if (checkers::is_windows_drive_letter(drive)) {
+          buffer[components.pathname_start + 2] = ':';
         }
       }
     }
