@@ -247,10 +247,12 @@ bool url_aggregator::set_protocol(const std::string_view input) {
       saved_url = *this;
     }
     const std::string_view scheme(view.data(), pointer - view.begin());
-    const bool target_is_file =
-        scheme.size() == 4 && (scheme[0] | 0x20) == 'f' &&
-        (scheme[1] | 0x20) == 'i' && (scheme[2] | 0x20) == 'l' &&
-        (scheme[3] | 0x20) == 'e';
+    bool target_is_file = false;
+    if (scheme.size() == 4) {
+      char lowered[4] = {scheme[0], scheme[1], scheme[2], scheme[3]};
+      unicode::to_lower_ascii(lowered, 4);
+      target_is_file = std::string_view(lowered, 4) == "file";
+    }
     if (target_is_file && !saved_url) {
       saved_url = *this;
     }

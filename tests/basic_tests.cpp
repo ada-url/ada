@@ -325,6 +325,19 @@ TYPED_TEST(basic_tests,
     ASSERT_TRUE(reparsed) << url->get_href();
     EXPECT_EQ(reparsed->get_href(), url->get_href()) << c.input;
   }
+
+  {
+    auto url = ada::parse<TypeParam>("https://example.com/c|/");
+    ASSERT_TRUE(url);
+    ASSERT_TRUE(url->set_protocol("FILE"));
+    EXPECT_EQ(url->get_href(), "file://example.com/c:/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://example.com/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("ftps"));
+    EXPECT_EQ(url->get_href(), "https://example.com/");
+  }
   SUCCEED();
 }
 
