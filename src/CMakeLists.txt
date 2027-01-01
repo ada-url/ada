@@ -63,7 +63,9 @@ else()
 endif()
 
 if(ADA_TESTING)
-  target_compile_definitions(ada PRIVATE ADA_TESTING=1)
+  # PUBLIC: the macro changes class definitions in the public headers, so
+  # everything that links to ada in this build must see the same value.
+  target_compile_definitions(ada PUBLIC $<BUILD_INTERFACE:ADA_TESTING=1>)
 endif()
 
 # Keep the SIMD percent-encode kernel in its own TU so the unity ada.cpp
