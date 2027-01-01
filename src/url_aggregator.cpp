@@ -37,6 +37,48 @@ ada_really_inline void apply_shifted_non_scheme_offsets(
   }
 }
 
+bool url_aggregator_pathname_has_file_drive_bar(
+    std::string_view pathname) noexcept {
+  return pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
+         ada::checkers::is_windows_drive_letter(pathname.substr(1));
+}
+
+ADA_ATTRIBUTE_NOINLINE bool url_aggregator_needs_file_protocol_normalization(
+    const ada::url_aggregator& value) {
+  if (value.get_hostname() == "localhost") {
+    return true;
+  }
+  return url_aggregator_pathname_has_file_drive_bar(value.get_pathname());
+}
+
+ADA_ATTRIBUTE_NOINLINE bool url_aggregator_reapply_file_protocol_components(
+    ada::url_aggregator& value) {
+  const bool host_is_localhost = value.get_hostname() == "localhost";
+  const bool pathname_has_drive_bar =
+      url_aggregator_pathname_has_file_drive_bar(value.get_pathname());
+  // Copy before set_hostname: that setter invalidates pathname views.
+  std::string pathname;
+  if (pathname_has_drive_bar) {
+    pathname = value.get_pathname();
+  }
+  // Basic URL parse the given value with this's URL as url and hostname
+  // state as state override.
+  // If state override is given and url's scheme is "file", then decrease
+  // pointer by 1 and set state to file host state.
+  if (host_is_localhost && !value.set_hostname("localhost")) {
+    return false;
+  }
+  if (pathname_has_drive_bar) {
+    // Empty this's URL's path.
+    // Basic URL parse the given value with this's URL as url and path start
+    // state as state override.
+    if (!value.set_pathname(pathname)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 namespace ada {
@@ -247,31 +289,23 @@ bool url_aggregator::set_protocol(const std::string_view input) {
       saved_url = *this;
     }
     const std::string_view scheme(view.data(), pointer - view.begin());
-    bool target_is_file = false;
-    if (scheme.size() == 4) {
-      char lowered[4] = {scheme[0], scheme[1], scheme[2], scheme[3]};
-      unicode::to_lower_ascii(lowered, 4);
-      target_is_file = std::string_view(lowered, 4) == "file";
-    }
-    if (target_is_file && !saved_url) {
-      saved_url = *this;
+    const bool target_is_file =
+        scheme.size() == 4 && (scheme[0] | 0x20) == 'f' &&
+        (scheme[1] | 0x20) == 'i' && (scheme[2] | 0x20) == 'l' &&
+        (scheme[3] | 0x20) == 'e';
+    bool needs_file_normalization = false;
+    if (target_is_file) [[unlikely]] {
+      needs_file_normalization =
+          url_aggregator_needs_file_protocol_normalization(*this);
+      if (needs_file_normalization && !saved_url) {
+        saved_url = *this;
+      }
     }
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
-    if (result && type == ada::scheme::type::FILE) {
-      // Basic URL parse the given value with this's URL as url and hostname
-      // state as state override.
-      // If state override is given and url's scheme is "file", then decrease
-      // pointer by 1 and set state to file host state.
-      std::string hostname(get_hostname());
-      result = set_hostname(hostname);
-      if (result) {
-        // Empty this's URL's path.
-        // Basic URL parse the given value with this's URL as url and path start
-        // state as state override.
-        std::string pathname(get_pathname());
-        result = set_pathname(pathname);
-      }
+    if (result && needs_file_normalization &&
+        type == ada::scheme::type::FILE) [[unlikely]] {
+      result = url_aggregator_reapply_file_protocol_components(*this);
       if (!result && saved_url) {
         *this = std::move(*saved_url);
         return false;
