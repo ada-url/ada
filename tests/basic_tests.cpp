@@ -275,9 +275,9 @@ TYPED_TEST(basic_tests, set_protocol_keeps_zero_port_non_special_target) {
   SUCCEED();
 }
 
-// Switching a special URL to file: must leave a serialization that parses
-// back to the same URL. File parsing drops a localhost host and rewrites a
-// leading Windows drive letter written with '|'.
+// If host is "localhost", then set host to the empty string.
+// If url's scheme is "file", url's path is empty, and buffer is a Windows
+// drive letter, then replace the second code point in buffer with U+003A (:).
 // https://github.com/ada-url/ada/issues/1408
 TYPED_TEST(basic_tests,
            set_protocol_file_normalizes_localhost_and_drive_letter) {

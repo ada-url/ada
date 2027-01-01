@@ -332,20 +332,26 @@ ada_really_inline bool url::parse_scheme(const std::string_view input) {
   }
 
   if constexpr (has_state_override) {
-    // The WHATWG protocol setter returns after updating the scheme, but a
-    // file URL still has to be a parseable literal. File parsing maps the
-    // host "localhost" to the empty host and rewrites a leading Windows
-    // drive letter "c|" to "c:". Apply those normalizations here so
-    // serialize/parse is identity after the setter.
+    // The protocol setter steps are to basic URL parse the given value,
+    // followed by U+003A (:), with this's URL as url and scheme start state as
+    // state override.
+    // If state override is given, then:
+    // Set url's scheme to buffer.
+    // If url's port is url's scheme's default port, then set url's port to
+    // null.
+    // Return.
+    // The non-failure termination earlier in this state is an intentional
+    // difference for defining that setter.
     // https://github.com/ada-url/ada/issues/1408
     if (type == ada::scheme::type::FILE) {
-      // File URLs map the host "localhost" to the empty host.
+      // If host is "localhost", then set host to the empty string.
       if (host.has_value() && std::string_view(*host) == "localhost") {
         host->clear();
         host_type = DEFAULT;
       }
-      // File parsing rewrites a leading Windows drive letter "c|" to "c:".
-      // A special URL path starts with '/', so the drive letter is at index 1.
+      // If url's scheme is "file", url's path is empty, and buffer is a
+      // Windows drive letter, then replace the second code point in buffer
+      // with U+003A (:).
       if (path.size() >= 3 && path[2] == '|') {
         const std::string_view drive(path.data() + 1, path.size() - 1);
         if (checkers::is_windows_drive_letter(drive)) {
