@@ -207,9 +207,9 @@ enum class route_mode : uint8_t {
 
 /** @private Everything the matcher knows about one route after a hit. */
 struct route_record {
-  // Packed per-segment kinds, two bits per segment, most significant first;
-  // (kind_sequence, kind_length, route index) compared as a tuple is the
-  // specificity order.
+  // Rank of the route's per-segment kind sequence among those of the set, in
+  // lexicographic order (equal sequences share a rank); (kind_sequence,
+  // kind_length, route index) compared as a tuple is the specificity order.
   uint64_t kind_sequence = 0;
   // Sequential-mode routes: their segments in the segment table.
   uint32_t segment_first = 0;
@@ -220,6 +220,8 @@ struct route_record {
   uint32_t challenger_count = 0;
   // Ordinal among the regexp-mode routes, or -1.
   int32_t regexp_component = -1;
+  // Always 0: kind_sequence alone decides. Kept because this struct is read
+  // by code compiled into the callers, so its layout is part of the ABI.
   uint8_t kind_length = 0;
   route_mode mode = route_mode::sequential;
   // Trie-mode routes: capture positions.
