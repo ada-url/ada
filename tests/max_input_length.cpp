@@ -317,6 +317,16 @@ TYPED_TEST(max_input_length_tests,
   EXPECT_EQ(url->get_href(), original_href);
 }
 
+TYPED_TEST(max_input_length_tests,
+           set_protocol_file_localhost_near_limit_normalizes) {
+  auto url = ada::parse<TypeParam>("https://localhost/c|/");
+  ASSERT_TRUE(url);
+  std::string original_href(url->get_href());
+  ada::set_max_input_length(static_cast<uint32_t>(original_href.size()));
+  ASSERT_TRUE(url->set_protocol("file"));
+  EXPECT_EQ(url->get_href(), "file:///c:/");
+}
+
 TYPED_TEST(max_input_length_tests, set_host_port_that_does_not_fit_rolls_back) {
   // https://github.com/ada-url/ada/issues/1282
   auto url = ada::parse<TypeParam>("https://bank.example:1/");

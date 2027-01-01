@@ -338,6 +338,36 @@ TYPED_TEST(basic_tests,
     ASSERT_FALSE(url->set_protocol("ftps"));
     EXPECT_EQ(url->get_href(), "https://example.com/");
   }
+  {
+    auto url = ada::parse<TypeParam>("https://localhost/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("fail"));
+    EXPECT_EQ(url->get_href(), "https://localhost/");
+    ASSERT_FALSE(url->set_protocol("fiel"));
+    EXPECT_EQ(url->get_href(), "https://localhost/");
+    ASSERT_FALSE(url->set_protocol("fale"));
+    EXPECT_EQ(url->get_href(), "https://localhost/");
+    ASSERT_FALSE(url->set_protocol("fila"));
+    EXPECT_EQ(url->get_href(), "https://localhost/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://user@localhost/c|/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "https://user@localhost/c|/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://localhost:81/c|/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "https://localhost:81/c|/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://example.com/c");
+    ASSERT_TRUE(url);
+    ASSERT_TRUE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "file://example.com/c");
+  }
   SUCCEED();
 }
 
