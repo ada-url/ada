@@ -44,14 +44,6 @@ bool url_aggregator_pathname_has_file_drive_bar(
              std::string_view(pathname.data() + 1, pathname.size() - 1));
 }
 
-ADA_ATTRIBUTE_NOINLINE bool url_aggregator_needs_file_protocol_normalization(
-    const ada::url_aggregator& value) {
-  if (value.get_hostname() == "localhost") {
-    return true;
-  }
-  return url_aggregator_pathname_has_file_drive_bar(value.get_pathname());
-}
-
 }  // namespace
 
 namespace ada {
@@ -261,22 +253,12 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     if (needs_rollback_snapshot(view.size())) {
       saved_url = *this;
     }
-    const std::string_view scheme(view.data(), pointer - view.begin());
-    const bool target_is_file =
-        scheme.size() == 4 && (scheme[0] | 0x20) == 'f' &&
-        (scheme[1] | 0x20) == 'i' && (scheme[2] | 0x20) == 'l' &&
-        (scheme[3] | 0x20) == 'e';
-    bool needs_file_normalization = false;
-    if (target_is_file) [[unlikely]] {
-      needs_file_normalization =
-          url_aggregator_needs_file_protocol_normalization(*this);
-    }
     // The protocol setter steps are to basic URL parse the given value,
     // followed by U+003A (:), with this's URL as url and scheme start state as
     // state override.
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
-    if (result && needs_file_normalization) [[unlikely]] {
+    if (result && type == ada::scheme::type::FILE) [[unlikely]] {
       if (get_hostname() == "localhost") {
         // If host is "localhost", then set host to the empty string.
         clear_hostname();
