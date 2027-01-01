@@ -254,20 +254,14 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     // If url's port is url's scheme's default port, then set url's port to
     // null.
     // Return.
-    // The protocol setter stops there. The steps below then make the
-    // serialized URL parse back to the same URL.
+    // After that return, clear a localhost host and rewrite a leading Windows
+    // drive letter so the serialized URL parses back to the same URL.
     // https://github.com/ada-url/ada/issues/1408
     if (result && type == ada::scheme::type::FILE) [[unlikely]] {
       if (get_hostname() == "localhost") {
-        // If host is "localhost", then set host to the empty string.
         clear_hostname();
       }
       if (checkers::pathname_has_file_drive_bar(get_pathname())) {
-        // If url's scheme is "file", url's path is empty, and buffer is a
-        // Windows drive letter, then replace the second code point in buffer
-        // with U+003A (:).
-        // The path is already populated, so only that drive-letter bar is
-        // rewritten.
         buffer[components.pathname_start + 2] = ':';
         ADA_ASSERT_TRUE(validate());
       }

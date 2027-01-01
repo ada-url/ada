@@ -279,6 +279,8 @@ TYPED_TEST(basic_tests, set_protocol_keeps_zero_port_non_special_target) {
 // by U+003A (:), with this's URL as url and scheme start state as state
 // override.
 // If state override is given, then:
+// If url's port is url's scheme's default port, then set url's port to
+// null.
 // Return.
 // After that return, a localhost host is cleared and a leading Windows drive
 // letter written with | is rewritten so the serialized URL parses back to the
@@ -379,16 +381,19 @@ TYPED_TEST(basic_tests,
     ASSERT_TRUE(url->set_protocol("file"));
     EXPECT_EQ(url->get_hostname(), "localhost.");
   }
-  {
-    auto url = ada::parse<TypeParam>("https://localhost/");
-    ASSERT_TRUE(url);
-    ASSERT_TRUE(url->set_protocol("file:"));
-    EXPECT_EQ(url->get_href(), "file:///");
-    // If url's scheme is "file" and its host is an empty host, then return.
-    ASSERT_FALSE(url->set_protocol("https:"));
-    EXPECT_EQ(url->get_href(), "file:///");
-  }
   SUCCEED();
+}
+
+// If url's scheme is "file" and its host is an empty host, then return.
+TYPED_TEST(basic_tests, set_protocol_file_localhost_cannot_switch_back) {
+  auto url = ada::parse<TypeParam>("https://localhost/");
+  ASSERT_TRUE(url);
+  ASSERT_TRUE(url->set_protocol("file:"));
+  EXPECT_EQ(url->get_href(), "file:///");
+  EXPECT_EQ(url->get_hostname(), "");
+  ASSERT_FALSE(url->set_protocol("https:"));
+  EXPECT_EQ(url->get_href(), "file:///");
+  EXPECT_EQ(url->get_protocol(), "file:");
 }
 
 TYPED_TEST(basic_tests, readme4) {
