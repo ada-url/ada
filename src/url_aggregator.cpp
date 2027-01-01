@@ -151,13 +151,20 @@ template <bool has_state_override>
     // serialize/parse is identity after the setter.
     // https://github.com/ada-url/ada/issues/1408
     if (type == ada::scheme::type::FILE) {
-      if (get_hostname() == "localhost") {
+      std::string_view hostname = get_hostname();
+      if (hostname == "localhost") {
         clear_hostname();
       }
       std::string_view pathname = get_pathname();
-      if (pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
-          checkers::is_windows_drive_letter(pathname.substr(1))) {
-        buffer[components.pathname_start + 2] = ':';
+      if (pathname.size() >= 3) {
+        if (pathname[0] == '/') {
+          if (pathname[2] == '|') {
+            std::string_view drive = pathname.substr(1);
+            if (checkers::is_windows_drive_letter(drive)) {
+              buffer[components.pathname_start + 2] = ':';
+            }
+          }
+        }
       }
     }
   }

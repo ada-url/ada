@@ -297,6 +297,15 @@ TYPED_TEST(basic_tests,
        "/c:/"},
       {"https://example.com/", "file://example.com/", "example.com", "/"},
       {"https://localhost/c%7C/", "file:///c%7C/", "", "/c%7C/"},
+      // '|' in the drive-letter position is left alone unless the path is a
+      // Windows drive letter, and a path whose third character is not '|' is
+      // unchanged.
+      {"https://example.com/1|/", "file://example.com/1|/", "example.com",
+       "/1|/"},
+      {"https://example.com/c|x", "file://example.com/c|x", "example.com",
+       "/c|x"},
+      {"https://example.com/ab", "file://example.com/ab", "example.com", "/ab"},
+      {"https://localhost/foo|bar", "file:///foo|bar", "", "/foo|bar"},
   };
 
   for (const auto& c : cases) {
