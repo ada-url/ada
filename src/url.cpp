@@ -331,6 +331,25 @@ ada_really_inline bool url::parse_scheme(const std::string_view input) {
     }
   }
 
+  if constexpr (has_state_override) {
+    // The WHATWG protocol setter returns after updating the scheme, but a
+    // file URL still has to be a parseable literal. File parsing maps the
+    // host "localhost" to the empty host and rewrites a leading Windows
+    // drive letter "c|" to "c:". Apply those normalizations here so
+    // serialize/parse is identity after the setter.
+    // https://github.com/ada-url/ada/issues/1408
+    if (type == ada::scheme::type::FILE) {
+      if (host.has_value() && *host == "localhost") {
+        host = "";
+        host_type = DEFAULT;
+      }
+      if (path.size() >= 3 && path[0] == '/' && path[2] == '|' &&
+          checkers::is_windows_drive_letter(std::string_view(path).substr(1))) {
+        path[2] = ':';
+      }
+    }
+  }
+
   return true;
 }
 

@@ -275,6 +275,45 @@ TYPED_TEST(basic_tests, set_protocol_keeps_zero_port_non_special_target) {
   SUCCEED();
 }
 
+// Switching a special URL to file: must leave a serialization that parses
+// back to the same URL. File parsing drops a localhost host and rewrites a
+// leading Windows drive letter written with '|'.
+// https://github.com/ada-url/ada/issues/1408
+TYPED_TEST(basic_tests,
+           set_protocol_file_normalizes_localhost_and_drive_letter) {
+  struct test_case {
+    std::string_view input;
+    std::string_view expected_href;
+    std::string_view expected_hostname;
+    std::string_view expected_pathname;
+  };
+  constexpr test_case cases[] = {
+      {"https://localhost/", "file:///", "", "/"},
+      {"https://localhost/c|/", "file:///c:/", "", "/c:/"},
+      {"https://localhost/c:/", "file:///c:/", "", "/c:/"},
+      {"https://localhost/C|/foo?q=1#h", "file:///C:/foo?q=1#h", "", "/C:/foo"},
+      {"http://localhost/foo", "file:///foo", "", "/foo"},
+      {"https://example.com/c|/", "file://example.com/c:/", "example.com",
+       "/c:/"},
+      {"https://example.com/", "file://example.com/", "example.com", "/"},
+      {"https://localhost/c%7C/", "file:///c%7C/", "", "/c%7C/"},
+  };
+
+  for (const auto& c : cases) {
+    auto url = ada::parse<TypeParam>(c.input);
+    ASSERT_TRUE(url) << c.input;
+    ASSERT_TRUE(url->set_protocol("file:")) << c.input;
+    EXPECT_EQ(url->get_href(), c.expected_href) << c.input;
+    EXPECT_EQ(url->get_hostname(), c.expected_hostname) << c.input;
+    EXPECT_EQ(url->get_pathname(), c.expected_pathname) << c.input;
+
+    auto reparsed = ada::parse<TypeParam>(url->get_href());
+    ASSERT_TRUE(reparsed) << url->get_href();
+    EXPECT_EQ(reparsed->get_href(), url->get_href()) << c.input;
+  }
+  SUCCEED();
+}
+
 TYPED_TEST(basic_tests, readme4) {
   auto url = ada::parse<TypeParam>("https://www.google.com");
   url->set_host("github.com");

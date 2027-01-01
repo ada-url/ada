@@ -142,6 +142,25 @@ template <bool has_state_override>
       }
     }
   }
+
+  if constexpr (has_state_override) {
+    // The WHATWG protocol setter returns after updating the scheme, but a
+    // file URL still has to be a parseable literal. File parsing maps the
+    // host "localhost" to the empty host and rewrites a leading Windows
+    // drive letter "c|" to "c:". Apply those normalizations here so
+    // serialize/parse is identity after the setter.
+    // https://github.com/ada-url/ada/issues/1408
+    if (type == ada::scheme::type::FILE) {
+      if (get_hostname() == "localhost") {
+        clear_hostname();
+      }
+      std::string_view pathname = get_pathname();
+      if (pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
+          checkers::is_windows_drive_letter(pathname.substr(1))) {
+        buffer[components.pathname_start + 2] = ':';
+      }
+    }
+  }
   ADA_ASSERT_TRUE(validate());
   return true;
 }
