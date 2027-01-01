@@ -275,10 +275,9 @@ TYPED_TEST(basic_tests, set_protocol_keeps_zero_port_non_special_target) {
   SUCCEED();
 }
 
-// If host is "localhost", then set host to the empty string.
-// If url's scheme is "file", url's path is empty, and buffer is a Windows
-// drive letter, then replace the second code point in buffer with U+003A (:).
-// https://github.com/ada-url/ada/issues/1408
+// The protocol setter returns after updating the scheme. Clearing localhost
+// and rewriting a leading Windows drive letter keeps the serialized URL
+// identical to its parse. https://github.com/ada-url/ada/issues/1408
 TYPED_TEST(basic_tests,
            set_protocol_file_normalizes_localhost_and_drive_letter) {
   struct test_case {
@@ -357,6 +356,19 @@ TYPED_TEST(basic_tests,
     EXPECT_EQ(url->get_href(), "https://example.com:8443/");
   }
   SUCCEED();
+}
+
+// After localhost is cleared, the file URL has an empty host, so switching
+// back to a special scheme must fail and leave the URL unchanged.
+TYPED_TEST(basic_tests, set_protocol_file_localhost_cannot_switch_back) {
+  auto url = ada::parse<TypeParam>("https://localhost/");
+  ASSERT_TRUE(url);
+  ASSERT_TRUE(url->set_protocol("file:"));
+  EXPECT_EQ(url->get_href(), "file:///");
+  EXPECT_EQ(url->get_hostname(), "");
+  EXPECT_FALSE(url->set_protocol("https:"));
+  EXPECT_EQ(url->get_href(), "file:///");
+  EXPECT_EQ(url->get_protocol(), "file:");
 }
 
 TYPED_TEST(basic_tests, readme4) {

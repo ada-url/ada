@@ -258,15 +258,15 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     // state override.
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
+    // Scheme state returns after the scheme update when state override is
+    // given. Clear a localhost host and rewrite a leading Windows drive
+    // letter so the serialized URL parses back to the same result.
+    // https://github.com/ada-url/ada/issues/1408
     if (result && type == ada::scheme::type::FILE) [[unlikely]] {
       if (get_hostname() == "localhost") {
-        // If host is "localhost", then set host to the empty string.
         clear_hostname();
       }
       if (url_aggregator_pathname_has_file_drive_bar(get_pathname())) {
-        // If url's scheme is "file", url's path is empty, and buffer is a
-        // Windows drive letter, then replace the second code point in buffer
-        // with U+003A (:).
         buffer[components.pathname_start + 2] = ':';
         ADA_ASSERT_TRUE(validate());
       }

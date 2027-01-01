@@ -927,15 +927,15 @@ bool url::set_protocol(const std::string_view input) {
     // followed by U+003A (:), with this's URL as url and scheme start state as
     // state override.
     bool result = parse_scheme<true>(scheme);
+    // Scheme state returns after the scheme update when state override is
+    // given. Clear a localhost host and rewrite a leading Windows drive
+    // letter so the serialized URL parses back to the same result.
+    // https://github.com/ada-url/ada/issues/1408
     if (result && type == ada::scheme::type::FILE) [[unlikely]] {
       if (host == "localhost") {
-        // If host is "localhost", then set host to the empty string.
         host = "";
       }
       if (url_pathname_has_file_drive_bar(path)) {
-        // If url's scheme is "file", url's path is empty, and buffer is a
-        // Windows drive letter, then replace the second code point in buffer
-        // with U+003A (:).
         path[2] = ':';
       }
     }
