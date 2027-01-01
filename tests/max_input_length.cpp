@@ -318,13 +318,14 @@ TYPED_TEST(max_input_length_tests,
 }
 
 TYPED_TEST(max_input_length_tests,
-           set_protocol_file_localhost_near_limit_normalizes) {
-  auto url = ada::parse<TypeParam>("https://localhost/c|/");
+           set_protocol_file_rolls_back_when_localhost_reapply_exceeds_limit) {
+  auto url = ada::parse<TypeParam>("https://localhost/");
   ASSERT_TRUE(url);
   std::string original_href(url->get_href());
-  ada::set_max_input_length(static_cast<uint32_t>(original_href.size()));
-  ASSERT_TRUE(url->set_protocol("file"));
-  EXPECT_EQ(url->get_href(), "file:///c:/");
+  // file:/// is 8 bytes, so a limit of 7 makes the localhost reapply fail.
+  ada::set_max_input_length(7);
+  ASSERT_FALSE(url->set_protocol("file"));
+  EXPECT_EQ(url->get_href(), original_href);
 }
 
 TYPED_TEST(max_input_length_tests, set_host_port_that_does_not_fit_rolls_back) {

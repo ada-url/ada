@@ -893,36 +893,21 @@ bool url::set_pathname(const std::string_view input) {
 namespace {
 
 bool url_pathname_has_file_drive_bar(std::string_view pathname) noexcept {
-  if (pathname.size() < 3) {
-    return false;
-  }
-  if (pathname[0] != '/') {
-    return false;
-  }
-  if (pathname[2] != '|') {
-    return false;
-  }
-  return checkers::is_windows_drive_letter(
-      std::string_view(pathname.data() + 1, pathname.size() - 1));
-}
-
-bool url_host_is_localhost(const url& value) noexcept {
-  if (!value.host.has_value()) {
-    return false;
-  }
-  return *value.host == "localhost";
+  return pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
+         checkers::is_windows_drive_letter(
+             std::string_view(pathname.data() + 1, pathname.size() - 1));
 }
 
 ADA_ATTRIBUTE_NOINLINE bool url_needs_file_protocol_normalization(
     const url& value) {
-  if (url_host_is_localhost(value)) {
+  if (value.host == "localhost") {
     return true;
   }
   return url_pathname_has_file_drive_bar(value.get_pathname());
 }
 
 ADA_ATTRIBUTE_NOINLINE bool url_reapply_file_protocol_components(url& value) {
-  const bool host_is_localhost = url_host_is_localhost(value);
+  const bool host_is_localhost = value.host == "localhost";
   const bool pathname_has_drive_bar =
       url_pathname_has_file_drive_bar(value.get_pathname());
   // Copy before set_hostname: that setter can replace the path storage.
@@ -930,15 +915,11 @@ ADA_ATTRIBUTE_NOINLINE bool url_reapply_file_protocol_components(url& value) {
   if (pathname_has_drive_bar) {
     pathname = value.get_pathname();
   }
-  if (host_is_localhost) {
-    if (!value.set_hostname("localhost")) {
-      return false;
-    }
+  if (host_is_localhost && !value.set_hostname("localhost")) {
+    return false;
   }
-  if (pathname_has_drive_bar) {
-    if (!value.set_pathname(pathname)) {
-      return false;
-    }
+  if (pathname_has_drive_bar && !value.set_pathname(pathname)) {
+    return false;
   }
   return true;
 }
@@ -968,35 +949,26 @@ bool url::set_protocol(const std::string_view input) {
       saved_url = *this;
     }
     const std::string_view scheme(view.data(), pointer - view.begin());
-    bool target_is_file = false;
-    if (scheme.size() == 4) {
-      target_is_file = (scheme[0] | 0x20) == 'f' && (scheme[1] | 0x20) == 'i' &&
-                       (scheme[2] | 0x20) == 'l' && (scheme[3] | 0x20) == 'e';
-    }
+    const bool target_is_file =
+        scheme.size() == 4 && (scheme[0] | 0x20) == 'f' &&
+        (scheme[1] | 0x20) == 'i' && (scheme[2] | 0x20) == 'l' &&
+        (scheme[3] | 0x20) == 'e';
     bool needs_file_normalization = false;
     if (target_is_file) [[unlikely]] {
       needs_file_normalization = url_needs_file_protocol_normalization(*this);
-      if (needs_file_normalization) {
-        if (!saved_url) {
-          saved_url = *this;
-        }
+      if (needs_file_normalization && !saved_url) {
+        saved_url = *this;
       }
     }
     // The protocol setter steps are to basic URL parse the given value,
     // followed by U+003A (:), with this's URL as url and scheme start state as
     // state override.
     bool result = parse_scheme<true>(scheme);
-    if (result) {
-      if (needs_file_normalization) {
-        if (type == ada::scheme::type::FILE) [[unlikely]] {
-          result = url_reapply_file_protocol_components(*this);
-          if (!result) {
-            if (saved_url) {
-              *this = std::move(*saved_url);
-              return false;
-            }
-          }
-        }
+    if (result && needs_file_normalization) [[unlikely]] {
+      result = url_reapply_file_protocol_components(*this);
+      if (!result && saved_url) {
+        *this = std::move(*saved_url);
+        return false;
       }
     }
     if (result && saved_url && get_href_size() > ada::get_max_input_length()) {

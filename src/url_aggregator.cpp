@@ -39,17 +39,9 @@ ada_really_inline void apply_shifted_non_scheme_offsets(
 
 bool url_aggregator_pathname_has_file_drive_bar(
     std::string_view pathname) noexcept {
-  if (pathname.size() < 3) {
-    return false;
-  }
-  if (pathname[0] != '/') {
-    return false;
-  }
-  if (pathname[2] != '|') {
-    return false;
-  }
-  return ada::checkers::is_windows_drive_letter(
-      std::string_view(pathname.data() + 1, pathname.size() - 1));
+  return pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
+         ada::checkers::is_windows_drive_letter(
+             std::string_view(pathname.data() + 1, pathname.size() - 1));
 }
 
 ADA_ATTRIBUTE_NOINLINE bool url_aggregator_needs_file_protocol_normalization(
@@ -70,15 +62,11 @@ ADA_ATTRIBUTE_NOINLINE bool url_aggregator_reapply_file_protocol_components(
   if (pathname_has_drive_bar) {
     pathname = value.get_pathname();
   }
-  if (host_is_localhost) {
-    if (!value.set_hostname("localhost")) {
-      return false;
-    }
+  if (host_is_localhost && !value.set_hostname("localhost")) {
+    return false;
   }
-  if (pathname_has_drive_bar) {
-    if (!value.set_pathname(pathname)) {
-      return false;
-    }
+  if (pathname_has_drive_bar && !value.set_pathname(pathname)) {
+    return false;
   }
   return true;
 }
@@ -293,19 +281,16 @@ bool url_aggregator::set_protocol(const std::string_view input) {
       saved_url = *this;
     }
     const std::string_view scheme(view.data(), pointer - view.begin());
-    bool target_is_file = false;
-    if (scheme.size() == 4) {
-      target_is_file = (scheme[0] | 0x20) == 'f' && (scheme[1] | 0x20) == 'i' &&
-                       (scheme[2] | 0x20) == 'l' && (scheme[3] | 0x20) == 'e';
-    }
+    const bool target_is_file =
+        scheme.size() == 4 && (scheme[0] | 0x20) == 'f' &&
+        (scheme[1] | 0x20) == 'i' && (scheme[2] | 0x20) == 'l' &&
+        (scheme[3] | 0x20) == 'e';
     bool needs_file_normalization = false;
     if (target_is_file) [[unlikely]] {
       needs_file_normalization =
           url_aggregator_needs_file_protocol_normalization(*this);
-      if (needs_file_normalization) {
-        if (!saved_url) {
-          saved_url = *this;
-        }
+      if (needs_file_normalization && !saved_url) {
+        saved_url = *this;
       }
     }
     // The protocol setter steps are to basic URL parse the given value,
@@ -313,17 +298,11 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     // state override.
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
-    if (result) {
-      if (needs_file_normalization) {
-        if (type == ada::scheme::type::FILE) [[unlikely]] {
-          result = url_aggregator_reapply_file_protocol_components(*this);
-          if (!result) {
-            if (saved_url) {
-              *this = std::move(*saved_url);
-              return false;
-            }
-          }
-        }
+    if (result && needs_file_normalization) [[unlikely]] {
+      result = url_aggregator_reapply_file_protocol_components(*this);
+      if (!result && saved_url) {
+        *this = std::move(*saved_url);
+        return false;
       }
     }
     if (result && saved_url && buffer.size() > ada::get_max_input_length()) {
