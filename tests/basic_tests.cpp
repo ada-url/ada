@@ -275,6 +275,127 @@ TYPED_TEST(basic_tests, set_protocol_keeps_zero_port_non_special_target) {
   SUCCEED();
 }
 
+// The protocol setter steps are to basic URL parse the given value, followed
+// by U+003A (:), with this's URL as url and scheme start state as state
+// override.
+// If state override is given, then:
+// If url's port is url's scheme's default port, then set url's port to
+// null.
+// Return.
+// After that return, a localhost host is cleared and a leading Windows drive
+// letter written with | is rewritten so the serialized URL parses back to the
+// same URL.
+// https://github.com/ada-url/ada/issues/1408
+TYPED_TEST(basic_tests,
+           set_protocol_file_normalizes_localhost_and_drive_letter) {
+  struct test_case {
+    std::string_view input;
+    std::string_view expected_href;
+    std::string_view expected_hostname;
+    std::string_view expected_pathname;
+  };
+  constexpr test_case cases[] = {
+      {"https://localhost/", "file:///", "", "/"},
+      {"https://localhost/c|/", "file:///c:/", "", "/c:/"},
+      {"https://localhost/c:/", "file:///c:/", "", "/c:/"},
+      {"https://localhost/C|/foo?q=1#h", "file:///C:/foo?q=1#h", "", "/C:/foo"},
+      {"http://localhost/foo", "file:///foo", "", "/foo"},
+      {"https://example.com/c|/", "file://example.com/c:/", "example.com",
+       "/c:/"},
+      {"https://example.com/", "file://example.com/", "example.com", "/"},
+      {"https://localhost/c%7C/", "file:///c%7C/", "", "/c%7C/"},
+      {"https://example.com/1|/", "file://example.com/1|/", "example.com",
+       "/1|/"},
+      {"https://example.com/c|foo", "file://example.com/c|foo", "example.com",
+       "/c|foo"},
+      {"https://example.com/ab|/", "file://example.com/ab|/", "example.com",
+       "/ab|/"},
+      {"https://example.com/c|", "file://example.com/c:", "example.com", "/c:"},
+      {"https://example.com/c|?q=1", "file://example.com/c:?q=1", "example.com",
+       "/c:"},
+      {"https://example.com/c|#h", "file://example.com/c:#h", "example.com",
+       "/c:"},
+      {"ws://localhost/c|/", "file:///c:/", "", "/c:/"},
+      {"https://LOCALHOST/c|/", "file:///c:/", "", "/c:/"},
+      {"http://127.0.0.1/", "file://127.0.0.1/", "127.0.0.1", "/"},
+  };
+
+  for (const auto& c : cases) {
+    auto url = ada::parse<TypeParam>(c.input);
+    ASSERT_TRUE(url) << c.input;
+    ASSERT_TRUE(url->set_protocol("file:")) << c.input;
+    EXPECT_EQ(url->get_href(), c.expected_href) << c.input;
+    EXPECT_EQ(url->get_hostname(), c.expected_hostname) << c.input;
+    EXPECT_EQ(url->get_pathname(), c.expected_pathname) << c.input;
+
+    auto reparsed = ada::parse<TypeParam>(url->get_href());
+    ASSERT_TRUE(reparsed) << url->get_href();
+    EXPECT_EQ(reparsed->get_href(), url->get_href()) << c.input;
+  }
+
+  {
+    auto url = ada::parse<TypeParam>("https://example.com/c|/");
+    ASSERT_TRUE(url);
+    ASSERT_TRUE(url->set_protocol("FILE"));
+    EXPECT_EQ(url->get_href(), "file://example.com/c:/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://example.com/docs");
+    ASSERT_TRUE(url);
+    ASSERT_TRUE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "file://example.com/docs");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://example.com/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("fill"));
+    EXPECT_EQ(url->get_href(), "https://example.com/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://example.com:8443/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "https://example.com:8443/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://user@localhost/c|/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "https://user@localhost/c|/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://localhost:8443/c|/");
+    ASSERT_TRUE(url);
+    ASSERT_FALSE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_href(), "https://localhost:8443/c|/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://localhost//c|/");
+    ASSERT_TRUE(url);
+    ASSERT_TRUE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_pathname(), "//c|/");
+  }
+  {
+    auto url = ada::parse<TypeParam>("https://localhost./");
+    ASSERT_TRUE(url);
+    ASSERT_TRUE(url->set_protocol("file"));
+    EXPECT_EQ(url->get_hostname(), "localhost.");
+  }
+  SUCCEED();
+}
+
+// If url's scheme is "file" and its host is an empty host, then return.
+TYPED_TEST(basic_tests, set_protocol_file_localhost_cannot_switch_back) {
+  auto url = ada::parse<TypeParam>("https://localhost/");
+  ASSERT_TRUE(url);
+  ASSERT_TRUE(url->set_protocol("file:"));
+  EXPECT_EQ(url->get_href(), "file:///");
+  EXPECT_EQ(url->get_hostname(), "");
+  ASSERT_FALSE(url->set_protocol("https:"));
+  EXPECT_EQ(url->get_href(), "file:///");
+  EXPECT_EQ(url->get_protocol(), "file:");
+}
+
 TYPED_TEST(basic_tests, readme4) {
   auto url = ada::parse<TypeParam>("https://www.google.com");
   url->set_host("github.com");

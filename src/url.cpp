@@ -905,8 +905,26 @@ bool url::set_protocol(const std::string_view input) {
     if (needs_rollback_snapshot(view.size())) {
       saved_url = *this;
     }
-    bool result = parse_scheme<true>(
-        std::string_view(view.data(), pointer - view.begin()));
+    const std::string_view scheme(view.data(), pointer - view.begin());
+    // The protocol setter steps are to basic URL parse the given value,
+    // followed by U+003A (:), with this's URL as url and scheme start state as
+    // state override.
+    bool result = parse_scheme<true>(scheme);
+    // If state override is given, then:
+    // If url's port is url's scheme's default port, then set url's port to
+    // null.
+    // Return.
+    // After that return, clear a localhost host and rewrite a leading Windows
+    // drive letter so the serialized URL parses back to the same URL.
+    // https://github.com/ada-url/ada/issues/1408
+    if (result && type == ada::scheme::type::FILE) [[unlikely]] {
+      if (host == "localhost") {
+        host->clear();
+      }
+      if (checkers::pathname_has_file_drive_bar(path)) {
+        path[2] = ':';
+      }
+    }
     if (result && saved_url && get_href_size() > ada::get_max_input_length()) {
       *this = std::move(*saved_url);
       return false;

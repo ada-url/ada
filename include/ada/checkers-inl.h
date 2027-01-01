@@ -85,6 +85,11 @@ constexpr bool is_normalized_windows_drive_letter(
   return input.size() == 2 && (is_alpha(input[0]) && (input[1] == ':'));
 }
 
+constexpr bool pathname_has_file_drive_bar(std::string_view pathname) noexcept {
+  return pathname.size() >= 3 && pathname[0] == '/' && is_alpha(pathname[1]) &&
+         pathname[2] == '|' && (pathname.size() == 3 || pathname[3] == '/');
+}
+
 namespace detail {
 
 // Unrolled pure-decimal IPv4. The common portable path for 7-16 byte hosts.

@@ -68,6 +68,14 @@ inline constexpr bool is_normalized_windows_drive_letter(
 
 /**
  * @private
+ * Returns true if a serialized special-URL pathname starts with a Windows
+ * drive letter whose second code point is U+007C (|).
+ */
+inline constexpr bool pathname_has_file_drive_bar(
+    std::string_view pathname) noexcept;
+
+/**
+ * @private
  * Returns true if an input is an ipv4 address. It is assumed that the string
  * does not contain uppercase ASCII characters (the input should have been
  * lowered cased before calling this function) and is not empty.
