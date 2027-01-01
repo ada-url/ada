@@ -907,18 +907,7 @@ ADA_ATTRIBUTE_NOINLINE bool url_needs_file_protocol_normalization(
 }
 
 ADA_ATTRIBUTE_NOINLINE bool url_reapply_file_protocol_components(url& value) {
-  const bool host_is_localhost = value.host == "localhost";
-  const bool pathname_has_drive_bar =
-      url_pathname_has_file_drive_bar(value.get_pathname());
-  // Copy before set_hostname: that setter can replace the path storage.
-  std::string pathname;
-  if (pathname_has_drive_bar) {
-    pathname = value.get_pathname();
-  }
-  if (host_is_localhost && !value.set_hostname("localhost")) {
-    return false;
-  }
-  if (pathname_has_drive_bar && !value.set_pathname(pathname)) {
+  if (value.host == "localhost" && !value.set_hostname("localhost")) {
     return false;
   }
   return true;
@@ -956,9 +945,6 @@ bool url::set_protocol(const std::string_view input) {
     bool needs_file_normalization = false;
     if (target_is_file) [[unlikely]] {
       needs_file_normalization = url_needs_file_protocol_normalization(*this);
-      if (needs_file_normalization && !saved_url) {
-        saved_url = *this;
-      }
     }
     // The protocol setter steps are to basic URL parse the given value,
     // followed by U+003A (:), with this's URL as url and scheme start state as
@@ -966,6 +952,12 @@ bool url::set_protocol(const std::string_view input) {
     bool result = parse_scheme<true>(scheme);
     if (result && needs_file_normalization) [[unlikely]] {
       result = url_reapply_file_protocol_components(*this);
+      if (result && url_pathname_has_file_drive_bar(path)) {
+        // If url's scheme is "file", url's path is empty, and buffer is a
+        // Windows drive letter, then replace the second code point in buffer
+        // with U+003A (:).
+        path[2] = ':';
+      }
       if (!result && saved_url) {
         *this = std::move(*saved_url);
         return false;

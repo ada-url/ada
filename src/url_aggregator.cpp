@@ -54,18 +54,7 @@ ADA_ATTRIBUTE_NOINLINE bool url_aggregator_needs_file_protocol_normalization(
 
 ADA_ATTRIBUTE_NOINLINE bool url_aggregator_reapply_file_protocol_components(
     ada::url_aggregator& value) {
-  const bool host_is_localhost = value.get_hostname() == "localhost";
-  const bool pathname_has_drive_bar =
-      url_aggregator_pathname_has_file_drive_bar(value.get_pathname());
-  // Copy before set_hostname: that setter invalidates pathname views.
-  std::string pathname;
-  if (pathname_has_drive_bar) {
-    pathname = value.get_pathname();
-  }
-  if (host_is_localhost && !value.set_hostname("localhost")) {
-    return false;
-  }
-  if (pathname_has_drive_bar && !value.set_pathname(pathname)) {
+  if (value.get_hostname() == "localhost" && !value.set_hostname("localhost")) {
     return false;
   }
   return true;
@@ -289,9 +278,6 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     if (target_is_file) [[unlikely]] {
       needs_file_normalization =
           url_aggregator_needs_file_protocol_normalization(*this);
-      if (needs_file_normalization && !saved_url) {
-        saved_url = *this;
-      }
     }
     // The protocol setter steps are to basic URL parse the given value,
     // followed by U+003A (:), with this's URL as url and scheme start state as
@@ -300,6 +286,14 @@ bool url_aggregator::set_protocol(const std::string_view input) {
         view.substr(0, pointer - view.begin() + 1));
     if (result && needs_file_normalization) [[unlikely]] {
       result = url_aggregator_reapply_file_protocol_components(*this);
+      if (result &&
+          url_aggregator_pathname_has_file_drive_bar(get_pathname())) {
+        // If url's scheme is "file", url's path is empty, and buffer is a
+        // Windows drive letter, then replace the second code point in buffer
+        // with U+003A (:).
+        buffer[components.pathname_start + 2] = ':';
+        ADA_ASSERT_TRUE(validate());
+      }
       if (!result && saved_url) {
         *this = std::move(*saved_url);
         return false;
