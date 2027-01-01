@@ -887,7 +887,8 @@ namespace {
 
 bool url_pathname_has_file_drive_bar(std::string_view pathname) noexcept {
   return pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
-         checkers::is_windows_drive_letter(pathname.substr(1));
+         checkers::is_windows_drive_letter(
+             std::string_view(pathname.data() + 1, pathname.size() - 1));
 }
 
 ADA_ATTRIBUTE_NOINLINE bool url_needs_file_protocol_normalization(
@@ -963,8 +964,8 @@ bool url::set_protocol(const std::string_view input) {
       }
     }
     bool result = parse_scheme<true>(scheme);
-    if (result && needs_file_normalization &&
-        type == ada::scheme::type::FILE) [[unlikely]] {
+    if (result && needs_file_normalization && type == ada::scheme::type::FILE)
+        [[unlikely]] {
       result = url_reapply_file_protocol_components(*this);
       if (!result && saved_url) {
         *this = std::move(*saved_url);

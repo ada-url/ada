@@ -40,7 +40,8 @@ ada_really_inline void apply_shifted_non_scheme_offsets(
 bool url_aggregator_pathname_has_file_drive_bar(
     std::string_view pathname) noexcept {
   return pathname.size() >= 3 && pathname[0] == '/' && pathname[2] == '|' &&
-         ada::checkers::is_windows_drive_letter(pathname.substr(1));
+         ada::checkers::is_windows_drive_letter(
+             std::string_view(pathname.data() + 1, pathname.size() - 1));
 }
 
 ADA_ATTRIBUTE_NOINLINE bool url_aggregator_needs_file_protocol_normalization(
@@ -303,8 +304,8 @@ bool url_aggregator::set_protocol(const std::string_view input) {
     }
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
-    if (result && needs_file_normalization &&
-        type == ada::scheme::type::FILE) [[unlikely]] {
+    if (result && needs_file_normalization && type == ada::scheme::type::FILE)
+        [[unlikely]] {
       result = url_aggregator_reapply_file_protocol_components(*this);
       if (!result && saved_url) {
         *this = std::move(*saved_url);
