@@ -62,20 +62,11 @@ ADA_ATTRIBUTE_NOINLINE bool url_aggregator_reapply_file_protocol_components(
   if (pathname_has_drive_bar) {
     pathname = value.get_pathname();
   }
-  // Basic URL parse the given value with this's URL as url and hostname
-  // state as state override.
-  // If state override is given and url's scheme is "file", then decrease
-  // pointer by 1 and set state to file host state.
   if (host_is_localhost && !value.set_hostname("localhost")) {
     return false;
   }
-  if (pathname_has_drive_bar) {
-    // Empty this's URL's path.
-    // Basic URL parse the given value with this's URL as url and path start
-    // state as state override.
-    if (!value.set_pathname(pathname)) {
-      return false;
-    }
+  if (pathname_has_drive_bar && !value.set_pathname(pathname)) {
+    return false;
   }
   return true;
 }
@@ -302,6 +293,9 @@ bool url_aggregator::set_protocol(const std::string_view input) {
         saved_url = *this;
       }
     }
+    // The protocol setter steps are to basic URL parse the given value,
+    // followed by U+003A (:), with this's URL as url and scheme start state as
+    // state override.
     bool result = parse_scheme_with_colon<true>(
         view.substr(0, pointer - view.begin() + 1));
     if (result && needs_file_normalization && type == ada::scheme::type::FILE)
@@ -441,6 +435,7 @@ bool url_aggregator::set_pathname(const std::string_view input) {
   ada_log("url_aggregator::set_pathname ", input);
   ADA_ASSERT_TRUE(validate());
   ADA_ASSERT_TRUE(!helpers::overlaps(input, buffer));
+  // If this's URL has an opaque path, then return.
   if (has_opaque_path) {
     return false;
   }
@@ -448,7 +443,10 @@ bool url_aggregator::set_pathname(const std::string_view input) {
   if (needs_rollback_snapshot(input.size())) {
     saved_url = *this;
   }
+  // Empty this's URL's path.
   clear_pathname();
+  // Basic URL parse the given value with this's URL as url and path start
+  // state as state override.
   parse_path(input);
   if (get_pathname().starts_with("//") && !has_authority() && !has_dash_dot()) {
     buffer.insert(components.pathname_start, "/.");
@@ -752,6 +750,7 @@ bool url_aggregator::set_host_or_hostname(const std::string_view input) {
   ada_log("url_aggregator::set_host_or_hostname ", input);
   ADA_ASSERT_TRUE(validate());
   ADA_ASSERT_TRUE(!helpers::overlaps(input, buffer));
+  // If this's URL has an opaque path, then return.
   if (has_opaque_path) {
     return false;
   }
@@ -819,8 +818,8 @@ bool url_aggregator::set_host_or_hostname(const std::string_view input) {
     return true;
   };
 
-  // If url's scheme is "file", then set state to file host state, instead of
-  // host state.
+  // If state override is given and url's scheme is "file", then decrease
+  // pointer by 1 and set state to file host state.
   if (type != ada::scheme::type::FILE) {
     std::string_view host_view = new_host;
     auto [location, found_colon] =
@@ -954,6 +953,8 @@ bool url_aggregator::set_hostname(const std::string_view input) {
   ada_log("url_aggregator::set_hostname '", input, "'");
   ADA_ASSERT_TRUE(validate());
   ADA_ASSERT_TRUE(!helpers::overlaps(input, buffer));
+  // Basic URL parse the given value with this's URL as url and hostname state
+  // as state override.
   return set_host_or_hostname<true>(input);
 }
 

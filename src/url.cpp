@@ -619,6 +619,7 @@ bool url::needs_rollback_snapshot(size_t input_len) const noexcept {
 
 template <bool override_hostname>
 bool url::set_host_or_hostname(const std::string_view input) {
+  // If this's URL has an opaque path, then return.
   if (has_opaque_path) {
     return false;
   }
@@ -640,8 +641,8 @@ bool url::set_host_or_hostname(const std::string_view input) {
     return true;
   };
 
-  // If url's scheme is "file", then set state to file host state, instead of
-  // host state.
+  // If state override is given and url's scheme is "file", then decrease
+  // pointer by 1 and set state to file host state.
   if (type != ada::scheme::type::FILE) {
     std::string_view host_view(_host.data(), _host.length());
     auto [location, found_colon] =
@@ -746,6 +747,8 @@ bool url::set_host(const std::string_view input) {
 }
 
 bool url::set_hostname(const std::string_view input) {
+  // Basic URL parse the given value with this's URL as url and hostname state
+  // as state override.
   return set_host_or_hostname<true>(input);
 }
 
@@ -870,11 +873,15 @@ bool url::set_pathname(const std::string_view input) {
   if (helpers::overlaps(input, path)) {
     return set_pathname(std::string(input));
   }
+  // If this's URL has an opaque path, then return.
   if (has_opaque_path) {
     return false;
   }
   auto previous_path = std::move(path);
+  // Empty this's URL's path.
   path.clear();
+  // Basic URL parse the given value with this's URL as url and path start
+  // state as state override.
   parse_path(input);
   if (get_href_size() > ada::get_max_input_length()) {
     path = std::move(previous_path);
@@ -909,20 +916,11 @@ ADA_ATTRIBUTE_NOINLINE bool url_reapply_file_protocol_components(url& value) {
   if (pathname_has_drive_bar) {
     pathname = value.get_pathname();
   }
-  // Basic URL parse the given value with this's URL as url and hostname
-  // state as state override.
-  // If state override is given and url's scheme is "file", then decrease
-  // pointer by 1 and set state to file host state.
   if (host_is_localhost && !value.set_hostname("localhost")) {
     return false;
   }
-  if (pathname_has_drive_bar) {
-    // Empty this's URL's path.
-    // Basic URL parse the given value with this's URL as url and path start
-    // state as state override.
-    if (!value.set_pathname(pathname)) {
-      return false;
-    }
+  if (pathname_has_drive_bar && !value.set_pathname(pathname)) {
+    return false;
   }
   return true;
 }
@@ -963,6 +961,9 @@ bool url::set_protocol(const std::string_view input) {
         saved_url = *this;
       }
     }
+    // The protocol setter steps are to basic URL parse the given value,
+    // followed by U+003A (:), with this's URL as url and scheme start state as
+    // state override.
     bool result = parse_scheme<true>(scheme);
     if (result && needs_file_normalization && type == ada::scheme::type::FILE)
         [[unlikely]] {
